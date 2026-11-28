@@ -1102,25 +1102,38 @@ function getColorFromNumber(num) {
   return num % 2 === 0 ? "red" : "green";
 }
 
-function pickLeastAmountOption(poolKey, totalsByOption) {
-  const options = POOL_OPTIONS[poolKey];
-  let minAmt = Infinity;
-  for (const opt of options) {
-    const amt = round2(totalsByOption.get(opt) || 0);
-    if (amt < minAmt) {
-      minAmt = amt;
-    }
-  }
-  const tied = options.filter((opt) => round2(totalsByOption.get(opt) || 0) === minAmt);
-  return tied[secureRandomInt(0, tied.length - 1)];
+function getNetMultiplier(pool, selection) {
+  if (pool === "size") return 1.8;
+  if (pool === "color") return selection === "violet" ? 6.5 : 2.5;
+  if (pool === "number") return 7.5;
+  return 1.0;
 }
 
 async function settleRound(round, env) {
-  await env.DB_BETS.prepare(
-    `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+  const claimRes = await env.DB_BETS.prepare(
+    `UPDATE rounds SET status = 'settling' WHERE round_id = ? AND status IN ('open', 'locked')`
   )
     .bind(round.round_id)
     .run();
+
+  if ((claimRes?.meta?.changes ?? 0) === 0) {
+    return;
+  }
+
+  const alreadySettled = await env.DB_HISTORY.prepare(
+    `SELECT round_id FROM round_history WHERE round_id = ?`
+  )
+    .bind(round.round_id)
+    .first();
+
+  if (alreadySettled) {
+    await env.DB_BETS.prepare(
+      `UPDATE rounds SET status = 'settled' WHERE round_id = ?`
+    )
+      .bind(round.round_id)
+      .run();
+    return;
+  }
 
   const settledAt = Date.now();
 
@@ -1135,7 +1148,6 @@ async function settleRound(round, env) {
   let totalPayout = 0;
   let totalHouseComm = 0;
   let totalRefComm = 0;
-  let totalJackpotAdd = 0;
 
   const optionTotals = {
     size: new Map(),
@@ -1152,11 +1164,16 @@ async function settleRound(round, env) {
     }
   }
 
-    // Regla de monto menor ganador por número, derivando tamaño y color de forma coherente
   const winNumberStr = pickLeastAmountOption("number", optionTotals.number);
   const winNum = Number(winNumberStr);
   const winSize = getSizeFromNumber(winNum);
   const winColor = getColorFromNumber(winNum);
+
+  const winByPool = {
+    size: winSize,
+    color: winColor,
+    number: winNumberStr,
+  };
 
   if (bets.length > 0) {
     const userIds = [...new Set(bets.map((b) => b.telegram_id))];
@@ -1172,28 +1189,21 @@ async function settleRound(round, env) {
       userMap.set(u.telegram_id, { ...u, balance: round2(u.balance) });
     }
 
-    const pools = {
-      size: { gross: 0, net: 0, winSelection: winSize, winGross: 0 },
-      color: { gross: 0, net: 0, winSelection: winColor, winGross: 0 },
-      number: { gross: 0, net: 0, winSelection: winNumberStr, winGross: 0 },
-    };
-
     const refCredits = new Map();
     const userBalanceDelta = new Map();
     const userStatsDelta = new Map();
     const ledgerStatements = [];
     const betUpdateStatements = [];
 
+    const winningItems = [];
+    let rawNetPayoutSum = 0;
+
     for (const bet of bets) {
       const amt = round2(bet.amount);
-      const p = pools[bet.pool];
-      if (!p) continue;
-
-      const netForPool = round2(amt * PAYOUT_RATE);
-      const l1Share = round2(amt * L1_RATE);
-      const l2Share = round2(amt * L2_RATE);
       const user = userMap.get(bet.telegram_id);
 
+      const l1Share = round2(amt * L1_RATE);
+      const l2Share = round2(amt * L2_RATE);
       let actualL1 = 0;
       let actualL2 = 0;
 
@@ -1212,34 +1222,15 @@ async function settleRound(round, env) {
       }
 
       const refUsed = round2(actualL1 + actualL2);
-      const houseShare = round2(amt - netForPool - refUsed);
-
       totalRefComm = round2(totalRefComm + refUsed);
-      totalHouseComm = round2(totalHouseComm + houseShare);
-
-      p.gross = round2(p.gross + amt);
-      p.net = round2(p.net + netForPool);
-      if (bet.selection === p.winSelection) {
-        p.winGross = round2(p.winGross + amt);
-      }
 
       const st = userStatsDelta.get(bet.telegram_id) || { bets: 0, wins: 0, wagered: 0, won: 0 };
       st.bets += 1;
       st.wagered = round2(st.wagered + amt);
       userStatsDelta.set(bet.telegram_id, st);
-    }
 
-    for (const poolKey of ["size", "color", "number"]) {
-      const p = pools[poolKey];
-      if (p.net > 0 && p.winGross === 0) {
-        totalJackpotAdd = round2(totalJackpotAdd + p.net);
-      }
-    }
-
-    for (const bet of bets) {
-      const amt = round2(bet.amount);
-      const p = pools[bet.pool];
-      if (!p || bet.selection !== p.winSelection || p.winGross === 0) {
+      const isWinner = winByPool[bet.pool] === bet.selection;
+      if (!isWinner) {
         betUpdateStatements.push(
           env.DB_BETS.prepare(
             `UPDATE bets SET status = 'lost', payout_amount = 0, settled_at = ? WHERE bet_id = ?`
@@ -1248,44 +1239,59 @@ async function settleRound(round, env) {
         continue;
       }
 
-      const grossPayout = round2((amt / p.winGross) * p.net);
-      const profit = Math.max(0, round2(grossPayout - amt));
-      const jackpotTax = round2(profit * JACKPOT_TAX_RATE);
-      const netPayout = round2(grossPayout - jackpotTax);
+      const mult = getNetMultiplier(bet.pool, bet.selection);
+      const targetNetPayout = round2(amt * mult);
 
-      totalPayout = round2(totalPayout + netPayout);
-      totalJackpotAdd = round2(totalJackpotAdd + jackpotTax);
+      rawNetPayoutSum = round2(rawNetPayoutSum + targetNetPayout);
+      winningItems.push({ bet, amt, targetNetPayout });
+    }
 
-      const prevDelta = round2(userBalanceDelta.get(bet.telegram_id) || 0);
-      const nextDelta = round2(prevDelta + netPayout);
-      userBalanceDelta.set(bet.telegram_id, nextDelta);
+    // Blindaje: los premios netos no superan el 88% del volumen de la ronda
+    const maxSafePayout = round2(totalVolume * 0.88);
+    const scaleFactor =
+      rawNetPayoutSum > maxSafePayout && rawNetPayoutSum > 0
+        ? maxSafePayout / rawNetPayoutSum
+        : 1;
 
-      const st = userStatsDelta.get(bet.telegram_id);
+    for (const item of winningItems) {
+      const finalNetPayout = round2(item.targetNetPayout * scaleFactor);
+      totalPayout = round2(totalPayout + finalNetPayout);
+
+      const prevDelta = round2(userBalanceDelta.get(item.bet.telegram_id) || 0);
+      const nextDelta = round2(prevDelta + finalNetPayout);
+      userBalanceDelta.set(item.bet.telegram_id, nextDelta);
+
+      const st = userStatsDelta.get(item.bet.telegram_id);
       st.wins += 1;
-      st.won = round2(st.won + netPayout);
+      st.won = round2(st.won + finalNetPayout);
 
       betUpdateStatements.push(
         env.DB_BETS.prepare(
           `UPDATE bets SET status = 'won', payout_amount = ?, settled_at = ? WHERE bet_id = ?`
-        ).bind(netPayout, settledAt, bet.bet_id)
+        ).bind(finalNetPayout, settledAt, item.bet.bet_id)
       );
 
-      const currentBal = round2((userMap.get(bet.telegram_id)?.balance || 0) + nextDelta);
+      const currentBal = round2((userMap.get(item.bet.telegram_id)?.balance || 0) + nextDelta);
       ledgerStatements.push(
         env.DB_LEDGER.prepare(
           `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
            VALUES (?, ?, 'bet_win', ?, ?, ?, ?, ?)`
         ).bind(
-          `WIN_${bet.bet_id}`,
-          bet.telegram_id,
-          netPayout,
+          `WIN_${item.bet.bet_id}`,
+          item.bet.telegram_id,
+          finalNetPayout,
           currentBal,
           round.round_id,
-          `Premio Ronda #${round.round_number} (${bet.pool}:${bet.selection})`,
+          `Premio Ronda #${round.round_number} (${item.bet.pool}:${item.bet.selection})`,
           settledAt
         )
       );
     }
+
+    // Ganancia neta de la casa en esta ronda
+    totalHouseComm = round2(
+      Math.max(0, totalVolume - totalPayout - totalRefComm)
+    );
 
     if (betUpdateStatements.length > 0) {
       await env.DB_BETS.batch(betUpdateStatements);
@@ -1350,21 +1356,6 @@ async function settleRound(round, env) {
     }
   }
 
-  let currentJackpotPool = 0;
-  const lastJackpot = await env.DB_HISTORY.prepare(
-    `SELECT pool_balance_after FROM jackpot_ledger ORDER BY created_at DESC LIMIT 1`
-  ).first();
-  currentJackpotPool = round2((lastJackpot?.pool_balance_after || 0) + totalJackpotAdd);
-
-  if (totalJackpotAdd > 0) {
-    await env.DB_HISTORY.prepare(
-      `INSERT INTO jackpot_ledger (entry_id, round_id, type, amount, pool_balance_after, created_at)
-       VALUES (?, ?, 'round_contribution', ?, ?, ?)`
-    )
-      .bind(`JP_${round.round_id}`, round.round_id, totalJackpotAdd, currentJackpotPool, settledAt)
-      .run();
-  }
-
   const channelMsgId = await publishRoundResultToChannel(env, {
     roundNumber: round.round_number,
     winNum,
@@ -1372,16 +1363,16 @@ async function settleRound(round, env) {
     winColor,
     totalVolume,
     totalPayout,
-    jackpotPool: currentJackpotPool,
+    jackpotPool: 0,
   });
 
   await env.DB_BETS.prepare(
     `UPDATE rounds
      SET status = 'settled', winning_number = ?, winning_size = ?, winning_color = ?,
-         total_volume = ?, jackpot_tax_amount = ?, settled_at = ?
+         total_volume = ?, jackpot_tax_amount = 0, settled_at = ?
      WHERE round_id = ?`
   )
-    .bind(winNum, winSize, winColor, totalVolume, totalJackpotAdd, settledAt, round.round_id)
+    .bind(winNum, winSize, winColor, totalVolume, settledAt, round.round_id)
     .run();
 
   await env.DB_HISTORY.prepare(
@@ -1389,7 +1380,7 @@ async function settleRound(round, env) {
       (round_id, round_number, winning_number, winning_size, winning_color,
        total_volume, total_payout, house_commission, referral_commission,
        jackpot_contribution, channel_message_id, settled_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   )
     .bind(
       round.round_id,
@@ -1401,7 +1392,6 @@ async function settleRound(round, env) {
       totalPayout,
       totalHouseComm,
       totalRefComm,
-      totalJackpotAdd,
       channelMsgId,
       settledAt
     )
@@ -1614,7 +1604,8 @@ function jsonResponse(data, status = 200) {
 
 function renderMiniAppHtml(env) {
   const channel = env.RESULTS_CHANNEL || "@CarambolaPool_Oficial";
-  const depAddr = env.BEP20_DEPOSIT_ADDRESS || "Configurar BEP20_DEPOSIT_ADDRESS";
+  const botUsername = (env.BOT_USERNAME || "CarambolaPool_bot").replace(/^@/, "");
+  const depAddr = env.BEP20_DEPOSIT_ADDRESS || "0x55F366C92f3fbE564eB9262150EF6eedbD18FEd3";
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -1623,40 +1614,47 @@ function renderMiniAppHtml(env) {
   <title>Carambola Pool</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #0e131f; color: #f3f6fc; padding: 16px; }
-    .card { max-width: 480px; margin: 0 auto 14px; background: #172033; border: 1px solid #273552; border-radius: 14px; padding: 16px; }
-    h1 { margin: 0 0 6px; font-size: 20px; }
-    h2 { margin: 0 0 8px; font-size: 15px; }
-    p { margin: 6px 0; color: #b8c4dc; font-size: 13px; word-break: break-all; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0b101b; color: #f3f6fc; padding: 14px; }
+    .card { max-width: 480px; margin: 0 auto 12px; background: #151e30; border: 1px solid #263554; border-radius: 16px; padding: 15px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); }
+    h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.2px; }
+    h2 { margin: 0 0 10px; font-size: 15px; color: #e2e8f0; }
+    p { margin: 5px 0; color: #b8c4dc; font-size: 13px; word-break: break-word; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .badge { display: inline-block; background: #1f3b2c; color: #6ee7a8; padding: 4px 10px; border-radius: 999px; font-size: 12px; }
-    .locked { background: #4a1d24; color: #fca5a5; }
-    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
-    .tab { padding: 8px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #cbd5e1; font-weight: 600; cursor: pointer; }
+    .badge { display: inline-block; background: #153626; color: #6ee7a8; border: 1px solid #1f5c3d; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .locked { background: #471920; color: #fca5a5; border-color: #7f1d1d; }
+    .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px; }
+    .tab { padding: 9px 6px; border-radius: 10px; border: 1px solid #2a3a5c; background: #0e1524; color: #cbd5e1; font-weight: 600; font-size: 13px; cursor: pointer; transition: 0.15s ease; }
     .tab.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
     .grid-opts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 6px; }
+    .grid-color { grid-template-columns: repeat(3, 1fr); }
     .grid-nums { grid-template-columns: repeat(5, 1fr); }
-    .opt { padding: 10px 6px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #f8fafc; font-weight: 600; cursor: pointer; text-align: center; }
-    .opt.selected { border-color: #22c55e; background: #143324; color: #86efac; }
-    .disclaimer { font-size: 11px; color: #94a3b8; margin: 4px 0 10px; word-break: normal; }
-    .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
-    input { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0e131f; color: #fff; font-size: 14px; margin-bottom: 8px; }
-    .fixed-method { padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
-    .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; margin-bottom: 8px; }
-    .wallet-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: #86efac; word-break: break-all; user-select: all; }
+    .opt { padding: 10px 6px; border-radius: 11px; border: 1px solid #2a3a5c; background: #0e1524; color: #f8fafc; font-weight: 600; cursor: pointer; text-align: center; transition: 0.15s ease; }
+    .opt.selected { border-color: #22c55e; background: #133123; color: #86efac; }
+    .disclaimer { font-size: 11px; color: #94a3b8; margin: 4px 0 10px; line-height: 1.35; }
+    .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0 10px; }
+    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0b101b; color: #fff; font-size: 14px; margin-bottom: 8px; }
+    input:focus { outline: none; border-color: #3b82f6; }
+    .fixed-method { padding: 9px 11px; border-radius: 10px; border: 1px solid #263859; background: #0e1626; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+    .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3e63; background: #0b101b; margin-bottom: 8px; }
+    .wallet-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: #a7f3d0; word-break: break-all; user-select: all; }
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
-    .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 4px; }
-    .btn-sec { width: 100%; padding: 10px; border: none; border-radius: 10px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+    .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 2px; }
+    .btn-sec { width: 100%; padding: 11px; border: none; border-radius: 11px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
     .btn-bet:disabled, .btn-sec:disabled { opacity: 0.45; cursor: not-allowed; }
-    .status-msg { margin-top: 8px; font-size: 13px; min-height: 18px; word-break: break-all; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #22304d; font-size: 12px; margin: 2px; }
+    .status-msg { margin-top: 8px; font-size: 13px; min-height: 18px; word-break: break-word; line-height: 1.35; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 8px; background: #1d2942; border: 1px solid #2e4066; font-size: 12px; margin: 3px 2px; color: #e2e8f0; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .dot-green { background: #22c55e; }
+    .dot-red { background: #ef4444; }
+    .dot-violet { background: #a855f7; }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="row">
       <span id="status-badge" class="badge">● Conectado</span>
-      <span id="balance-view" style="font-weight:700;">Saldo: --</span>
+      <span id="balance-view" class="balance-chip">Saldo: --</span>
     </div>
     <h1 style="margin-top:10px;">🎱 Carambola Pool</h1>
     <p id="round-info">Cargando ronda (3 min · bloqueo 10s)...</p>
@@ -1668,11 +1666,11 @@ function renderMiniAppHtml(env) {
     <div class="tabs">
       <button type="button" class="tab active" data-pool="size">Tamaño</button>
       <button type="button" class="tab" data-pool="color">Color</button>
-      <button type="button" class="tab" data-pool="number">Número (0–9)</button>
+      <button type="button" class="tab" data-pool="number">Número</button>
     </div>
 
     <div id="options-container" class="grid-opts"></div>
-    <p class="disclaimer">* Retorno estimado en vivo (se mueve hasta el cierre según el pozo; no es fijo ni garantizado y está sujeto a aporte al Jackpot).</p>
+    <p class="disclaimer">* Retorno neto de referencia sobre tu apuesta si aciertas (sujeto a cobertura de la ronda al cierre).</p>
 
     <p>Monto de apuesta (mín. 0.10):</p>
     <input id="bet-amount" type="text" inputmode="decimal" value="0.10" style="margin-bottom:4px;" />
@@ -1695,7 +1693,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="form-deposit">
-      <div class="fixed-method">Método: USDT BEP20 · Mínimo: 1.00 USDT BEP20</div>
+      <div class="fixed-method">Red: USDT BEP20 · Depósito mínimo: 1.00 USDT BEP20</div>
       <div class="wallet-box">
         <span id="deposit-address-text" class="wallet-addr">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
@@ -1705,7 +1703,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">USDT BEP20 · Mín. 5 · Máx. 50 · 24h: 150</div>
+      <div class="fixed-method">Red: USDT BEP20 · Mín. 5 · Máx. 50 · 24h: 150</div>
       <p id="limit-24h-info">Disponible en 24h: 150.00 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5.00 a 50.00)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
@@ -1714,6 +1712,17 @@ function renderMiniAppHtml(env) {
 
     <div id="wallet-feedback" class="status-msg"></div>
     <div id="wallet-history" style="margin-top:8px;"></div>
+  </div>
+
+  <div class="card">
+    <h2>Referidos (2 Niveles: L1 y L2)</h2>
+    <p id="ref-earnings-view">Ganancias por referidos: 0.00</p>
+    <div class="wallet-box">
+      <span id="ref-link-text" class="wallet-addr">https://t.me/${botUsername}?start=ref_0</span>
+      <button id="btn-copy-ref" type="button" class="btn-copy">Copiar</button>
+    </div>
+    <p class="disclaimer">Comparte tu enlace para ganar comisiones de Nivel 1 y Nivel 2 sobre las rondas de tus referidos.</p>
+    <div id="ref-feedback" class="status-msg"></div>
   </div>
 
   <div class="card">
@@ -1726,6 +1735,7 @@ function renderMiniAppHtml(env) {
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
+    const BOT_USER = "${botUsername}";
     if (tg) { tg.ready(); tg.expand(); }
 
     const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
@@ -1733,10 +1743,13 @@ function renderMiniAppHtml(env) {
       ? "Jugador: " + (u.first_name || "") + " (ID: " + u.id + ")"
       : "Ábrelo desde @CarambolaPool_bot";
 
+    if (u && u.id) {
+      document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=ref_" + u.id;
+    }
+
     let currentPool = "size";
     let currentSelection = "small";
     let roundData = null;
-    let poolTotals = null;
     let serverOffset = 0;
 
     function parseNum(v) {
@@ -1746,36 +1759,50 @@ function renderMiniAppHtml(env) {
 
     const POOL_OPTIONS = {
       size: [
-        { val: "small", label: "⬇️ Pequeño", basePct: 94 },
-        { val: "big", label: "⬆️ Grande", basePct: 94 }
+        { val: "small", label: "⬇️ Pequeño", fixedPct: "180%" },
+        { val: "big", label: "⬆️ Grande", fixedPct: "180%" }
       ],
       color: [
-        { val: "green", label: "🟢 Verde", basePct: 94 },
-        { val: "red", label: "🔴 Rojo", basePct: 94 },
-        { val: "violet", label: "🟣 Violeta", basePct: 94 }
+        { val: "green", label: "🟢 Verde", fixedPct: "250%" },
+        { val: "red", label: "🔴 Rojo", fixedPct: "250%" },
+        { val: "violet", label: "🟣 Violeta", fixedPct: "650%" }
       ],
-      number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({ val: n, label: n, basePct: 940 }))
+      number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({
+        val: n,
+        label: n,
+        fixedPct: "750%"
+      }))
     };
 
-    function getOptionPct(poolKey, optObj) {
-      const pMap = poolTotals && poolTotals[poolKey];
-      if (!pMap) return optObj.basePct + "%";
-      let poolGross = 0;
-      for (const k of Object.keys(pMap)) {
-        poolGross += Number(pMap[k] || 0);
-      }
-      const optGross = Number(pMap[optObj.val] || 0);
-      if (poolGross <= 0 || optGross <= 0) {
-        return optObj.basePct + "%";
-      }
-      const poolNet = poolGross * 0.94;
-      const mult = poolNet / optGross;
-      return Math.round(mult * 100) + "%";
+    function formatSizeEs(s) {
+      return s === "big" ? "Grande" : "Pequeño";
+    }
+
+    function formatColorEs(c) {
+      if (c === "green") return "Verde";
+      if (c === "red") return "Rojo";
+      return "Violeta";
+    }
+
+    function colorDotClass(c) {
+      if (c === "green") return "dot-green";
+      if (c === "red") return "dot-red";
+      return "dot-violet";
+    }
+
+    function getOptionPct(_poolKey, optObj) {
+      return optObj.fixedPct;
     }
 
     function renderOptions() {
       const box = document.getElementById("options-container");
-      box.className = "grid-opts" + (currentPool === "number" ? " grid-nums" : "");
+      if (currentPool === "number") {
+        box.className = "grid-opts grid-nums";
+      } else if (currentPool === "color") {
+        box.className = "grid-opts grid-color";
+      } else {
+        box.className = "grid-opts";
+      }
       const list = POOL_OPTIONS[currentPool];
       if (!list.some(o => o.val === currentSelection)) {
         currentSelection = list[0].val;
@@ -1826,26 +1853,18 @@ function renderMiniAppHtml(env) {
       };
     });
 
-    document.getElementById("btn-copy-addr").onclick = async () => {
-      const addr = document.getElementById("deposit-address-text").textContent.trim();
-      const fb = document.getElementById("wallet-feedback");
-      const btn = document.getElementById("btn-copy-addr");
-      if (!addr || addr.startsWith("Configurar")) {
-        fb.style.color = "#fca5a5";
-        fb.textContent = "Dirección BEP20 no configurada aún.";
-        return;
-      }
+    async function copyTextWithFeedback(text, btnEl, fbEl, okMsg) {
       let copied = false;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(addr);
+          await navigator.clipboard.writeText(text);
           copied = true;
         }
       } catch {}
       if (!copied) {
         try {
           const ta = document.createElement("textarea");
-          ta.value = addr;
+          ta.value = text;
           ta.setAttribute("readonly", "");
           ta.style.position = "fixed";
           ta.style.opacity = "0";
@@ -1856,14 +1875,35 @@ function renderMiniAppHtml(env) {
         } catch {}
       }
       if (copied) {
-        btn.textContent = "¡Copiada!";
-        fb.style.color = "#86efac";
-        fb.textContent = "Dirección USDT BEP20 copiada al portapapeles.";
-        setTimeout(() => { btn.textContent = "Copiar"; }, 1800);
+        const prev = btnEl.textContent;
+        btnEl.textContent = "¡Copiado!";
+        fbEl.style.color = "#86efac";
+        fbEl.textContent = okMsg;
+        setTimeout(() => { btnEl.textContent = prev; }, 1800);
       } else {
-        fb.style.color = "#fca5a5";
-        fb.textContent = "Mantén presionada la dirección para copiarla.";
+        fbEl.style.color = "#fca5a5";
+        fbEl.textContent = "Mantén presionado el texto para copiarlo.";
       }
+    }
+
+    document.getElementById("btn-copy-addr").onclick = () => {
+      const addr = document.getElementById("deposit-address-text").textContent.trim();
+      copyTextWithFeedback(
+        addr,
+        document.getElementById("btn-copy-addr"),
+        document.getElementById("wallet-feedback"),
+        "Dirección USDT BEP20 copiada al portapapeles."
+      );
+    };
+
+    document.getElementById("btn-copy-ref").onclick = () => {
+      const link = document.getElementById("ref-link-text").textContent.trim();
+      copyTextWithFeedback(
+        link,
+        document.getElementById("btn-copy-ref"),
+        document.getElementById("ref-feedback"),
+        "Enlace de referido copiado al portapapeles."
+      );
     };
 
     async function refreshState() {
@@ -1875,11 +1915,14 @@ function renderMiniAppHtml(env) {
 
         serverOffset = data.server_time - Date.now();
         roundData = data.round;
-        poolTotals = data.pool_totals || null;
         renderOptions();
 
         if (data.user) {
           document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
+          if (typeof data.user.referral_earnings === "number") {
+            document.getElementById("ref-earnings-view").textContent =
+              "Ganancias por referidos: " + Number(data.user.referral_earnings).toFixed(2);
+          }
           if (typeof data.user.remaining_24h === "number") {
             document.getElementById("limit-24h-info").textContent =
               "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
@@ -1909,7 +1952,9 @@ function renderMiniAppHtml(env) {
           recBox.textContent = "Aún no hay rondas cerradas.";
         } else {
           recBox.innerHTML = data.recent.map(r =>
-            '<span class="pill">#' + r.round_number + " → " + r.winning_number + " (" + r.winning_size + "/" + r.winning_color + ")</span>"
+            '<span class="pill"><span class="dot ' + colorDotClass(r.winning_color) + '"></span>#' +
+            r.round_number + " → <strong>" + r.winning_number + "</strong> (" +
+            formatSizeEs(r.winning_size) + " · " + formatColorEs(r.winning_color) + ")</span>"
           ).join(" ");
         }
         updateClock();
