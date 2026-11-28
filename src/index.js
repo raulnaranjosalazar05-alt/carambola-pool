@@ -1,16 +1,23 @@
-const ROUND_DURATION_MS = 300_000; // 5 minutos
-const LOCK_BEFORE_MS = 30_000;     // 30 segundos antes
+const ROUND_DURATION_MS = 180_000; // 3 minutos
+const LOCK_BEFORE_MS = 10_000;     // 10 segundos antes del cierre
 const PAYOUT_RATE = 0.94;
-const HOUSE_RATE = 0.045;
 const L1_RATE = 0.01;
 const L2_RATE = 0.005;
 const JACKPOT_TAX_RATE = 0.10;
-const MIN_BET_AMOUNT = 1;
+const MIN_BET_AMOUNT = 0.1;
+const MIN_WALLET_AMOUNT = 0.1;
+const ADMIN_TELEGRAM_IDS = new Set([6985217869]);
+
+const POOL_OPTIONS = {
+  size: ["small", "big"],
+  color: ["green", "red", "violet"],
+  number: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+};
 
 const VALID_SELECTIONS = {
-  size: new Set(["small", "big"]),
-  color: new Set(["green", "red", "violet"]),
-  number: new Set(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]),
+  size: new Set(POOL_OPTIONS.size),
+  color: new Set(POOL_OPTIONS.color),
+  number: new Set(POOL_OPTIONS.number),
 };
 
 export default {
@@ -28,7 +35,7 @@ export default {
       });
     }
 
-    // Estado de ronda activa + últimos 5 resultados + saldo opcional si envían X-Telegram-Init-Data
+    // Estado de ronda + porcentajes por opción + últimos resultados + saldo y movimientos del usuario
     if (request.method === "GET" && url.pathname === "/api/state") {
       const now = Date.now();
       let round = await getActiveRound(env.DB_BETS);
@@ -36,9 +43,27 @@ export default {
         round = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, now);
       }
 
-      // Si la ronda ya pasó settle_at, disparar liquidación en segundo plano
       if (round && now >= round.settle_at && round.status !== "settled") {
         ctx.waitUntil(processRoundLifecycle(env, false));
+      }
+
+      const poolAggRes = await env.DB_BETS.prepare(
+        `SELECT pool, selection, COALESCE(SUM(amount), 0) AS total
+         FROM bets WHERE round_id = ? GROUP BY pool, selection`
+      )
+        .bind(round.round_id)
+        .all();
+
+      const poolTotals = {
+        size: { small: 0, big: 0 },
+        color: { green: 0, red: 0, violet: 0 },
+        number: { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0, "7": 0, "8": 0, "9": 0 },
+      };
+
+      for (const row of poolAggRes.results || []) {
+        if (poolTotals[row.pool] && Object.prototype.hasOwnProperty.call(poolTotals[row.pool], row.selection)) {
+          poolTotals[row.pool][row.selection] = round2(row.total);
+        }
       }
 
       const recent = await env.DB_HISTORY.prepare(
@@ -51,23 +76,39 @@ export default {
       if (initDataHeader && env.BOT_TOKEN) {
         const verified = await verifyTelegramInitData(initDataHeader, env.BOT_TOKEN);
         if (verified?.user?.id) {
+          const uid = verified.user.id;
           const u = await env.DB_CORE.prepare(
             `SELECT telegram_id, balance, locked_balance, referral_earnings FROM users WHERE telegram_id = ?`
           )
-            .bind(verified.user.id)
+            .bind(uid)
             .first();
           if (u) {
             const myBets = await env.DB_BETS.prepare(
               `SELECT pool, selection, amount, status, payout_amount FROM bets WHERE round_id = ? AND telegram_id = ?`
             )
-              .bind(round.round_id, verified.user.id)
+              .bind(round.round_id, uid)
               .all();
+
+            const myDeposits = await env.DB_LEDGER.prepare(
+              `SELECT deposit_id, amount, method, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 3`
+            )
+              .bind(uid)
+              .all();
+
+            const myWithdrawals = await env.DB_LEDGER.prepare(
+              `SELECT withdrawal_id, amount, method, destination, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 3`
+            )
+              .bind(uid)
+              .all();
+
             userState = {
               telegram_id: u.telegram_id,
-              balance: u.balance,
-              locked_balance: u.locked_balance,
-              referral_earnings: u.referral_earnings,
+              balance: round2(u.balance),
+              locked_balance: round2(u.locked_balance),
+              referral_earnings: round2(u.referral_earnings),
               round_bets: myBets.results || [],
+              deposits: myDeposits.results || [],
+              withdrawals: myWithdrawals.results || [],
             };
           }
         }
@@ -77,14 +118,25 @@ export default {
         ok: true,
         server_time: now,
         round,
+        pool_totals: poolTotals,
         recent: recent.results || [],
         user: userState,
       });
     }
 
-    // Realizar apuesta en uno de los 3 pools (size, color, number)
+    // Apuestas en los 3 pools (mínimo 0.10)
     if (request.method === "POST" && url.pathname === "/api/bet") {
       return await handlePlaceBet(request, env);
+    }
+
+    // Solicitud de depósito
+    if (request.method === "POST" && url.pathname === "/api/wallet/deposit") {
+      return await handleDepositRequest(request, env, ctx);
+    }
+
+    // Solicitud de retiro
+    if (request.method === "POST" && url.pathname === "/api/wallet/withdraw") {
+      return await handleWithdrawRequest(request, env, ctx);
     }
 
     // Webhook de Telegram
@@ -107,7 +159,7 @@ export default {
       return new Response("OK", { status: 200 });
     }
 
-    // Endpoint manual protegido para tick de ronda
+    // Tick manual protegido
     if (request.method === "POST" && url.pathname === "/api/admin/tick") {
       const secret = request.headers.get("X-Admin-Secret");
       if (!env.TELEGRAM_WEBHOOK_SECRET || secret !== env.TELEGRAM_WEBHOOK_SECRET) {
@@ -125,7 +177,358 @@ export default {
   },
 };
 
-/* ==================== APUESTAS (POST /api/bet) ==================== */
+/* ==================== DEPÓSITOS Y RETIROS ==================== */
+
+async function handleDepositRequest(request, env, ctx) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: "JSON inválido" }, 400);
+  }
+
+  const initData = body?.initData || request.headers.get("X-Telegram-Init-Data") || "";
+  const verified = initData && env.BOT_TOKEN ? await verifyTelegramInitData(initData, env.BOT_TOKEN) : null;
+  const telegramId = verified?.user?.id;
+  if (!telegramId) {
+    return jsonResponse({ ok: false, error: "Sesión de Telegram inválida" }, 401);
+  }
+
+  const amount = round2(Number(body?.amount));
+  const method = String(body?.method || "Manual").trim().slice(0, 40);
+  const txRef = String(body?.tx_reference || "").trim().slice(0, 120);
+
+  if (!Number.isFinite(amount) || amount < MIN_WALLET_AMOUNT) {
+    return jsonResponse({ ok: false, error: `Monto mínimo de depósito: ${MIN_WALLET_AMOUNT.toFixed(2)}` }, 400);
+  }
+  if (!txRef) {
+    return jsonResponse({ ok: false, error: "Indica la referencia o detalle del comprobante" }, 400);
+  }
+
+  const now = Date.now();
+  const depositId = `DEP_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
+
+  await env.DB_LEDGER.prepare(
+    `INSERT INTO deposits (deposit_id, telegram_id, amount, method, tx_reference, status, created_at)
+     VALUES (?, ?, ?, ?, ?, 'pending', ?)`
+  )
+    .bind(depositId, telegramId, amount, method, txRef, now)
+    .run();
+
+  ctx.waitUntil(
+    notifyAdmins(env.BOT_TOKEN, {
+      text:
+        `📥 *Nueva Solicitud de Depósito*\n\n` +
+        `• *ID:* \`${escapeMarkdown(depositId)}\`\n` +
+        `• *Jugador:* \`${telegramId}\`\n` +
+        `• *Monto:* \`${amount}\`\n` +
+        `• *Método:* ${escapeMarkdown(method)}\n` +
+        `• *Ref:* \`${escapeMarkdown(txRef)}\``,
+      parse_mode: "MarkdownV2",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "✅ Aprobar", callback_data: `dep_ok:${depositId}` },
+            { text: "❌ Rechazar", callback_data: `dep_no:${depositId}` },
+          ],
+        ],
+      },
+    })
+  );
+
+  return jsonResponse({ ok: true, deposit_id: depositId, status: "pending" });
+}
+
+async function handleWithdrawRequest(request, env, ctx) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: "JSON inválido" }, 400);
+  }
+
+  const initData = body?.initData || request.headers.get("X-Telegram-Init-Data") || "";
+  const verified = initData && env.BOT_TOKEN ? await verifyTelegramInitData(initData, env.BOT_TOKEN) : null;
+  const telegramId = verified?.user?.id;
+  if (!telegramId) {
+    return jsonResponse({ ok: false, error: "Sesión de Telegram inválida" }, 401);
+  }
+
+  const amount = round2(Number(body?.amount));
+  const method = String(body?.method || "Manual").trim().slice(0, 40);
+  const destination = String(body?.destination || "").trim().slice(0, 140);
+
+  if (!Number.isFinite(amount) || amount < MIN_WALLET_AMOUNT) {
+    return jsonResponse({ ok: false, error: `Monto mínimo de retiro: ${MIN_WALLET_AMOUNT.toFixed(2)}` }, 400);
+  }
+  if (!destination) {
+    return jsonResponse({ ok: false, error: "Indica el destino del retiro" }, 400);
+  }
+
+  const now = Date.now();
+  const withdrawalId = `WDR_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
+
+  const debitRes = await env.DB_CORE.prepare(
+    `UPDATE users
+     SET balance = ROUND(balance - ?, 2), updated_at = ?
+     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 2) >= ?`
+  )
+    .bind(amount, now, telegramId, amount)
+    .run();
+
+  if ((debitRes?.meta?.changes ?? 0) === 0) {
+    return jsonResponse({ ok: false, error: "Saldo insuficiente para solicitar el retiro" }, 400);
+  }
+
+  try {
+    const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+      .bind(telegramId)
+      .first();
+    const balAfter = round2(u?.balance ?? 0);
+
+    await env.DB_LEDGER.batch([
+      env.DB_LEDGER.prepare(
+        `INSERT INTO withdrawals (withdrawal_id, telegram_id, amount, method, destination, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`
+      ).bind(withdrawalId, telegramId, amount, method, destination, now),
+      env.DB_LEDGER.prepare(
+        `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+         VALUES (?, ?, 'withdrawal_hold', ?, ?, ?, ?, ?)`
+      ).bind(
+        `WH_${withdrawalId}`,
+        telegramId,
+        -amount,
+        balAfter,
+        withdrawalId,
+        `Solicitud de retiro (${method})`,
+        now
+      ),
+    ]);
+
+    ctx.waitUntil(
+      notifyAdmins(env.BOT_TOKEN, {
+        text:
+          `📤 *Nueva Solicitud de Retiro*\n\n` +
+          `• *ID:* \`${escapeMarkdown(withdrawalId)}\`\n` +
+          `• *Jugador:* \`${telegramId}\`\n` +
+          `• *Monto:* \`${amount}\`\n` +
+          `• *Método:* ${escapeMarkdown(method)}\n` +
+          `• *Destino:* \`${escapeMarkdown(destination)}\``,
+        parse_mode: "MarkdownV2",
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "✅ Aprobar y Publicar", callback_data: `wdr_ok:${withdrawalId}` },
+              { text: "❌ Rechazar y Devolver", callback_data: `wdr_no:${withdrawalId}` },
+            ],
+          ],
+        },
+      })
+    );
+
+    return jsonResponse({ ok: true, withdrawal_id: withdrawalId, status: "pending", balance: balAfter });
+  } catch {
+    await env.DB_CORE.prepare(
+      `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+    )
+      .bind(amount, Date.now(), telegramId)
+      .run();
+    return jsonResponse({ ok: false, error: "Error registrando retiro, saldo devuelto" }, 500);
+  }
+}
+
+async function handleAdminCallback(cq, env) {
+  const adminId = cq?.from?.id;
+  if (!ADMIN_TELEGRAM_IDS.has(adminId)) {
+    await answerCallback(env.BOT_TOKEN, cq.id, "Sin permisos de administrador", true);
+    return;
+  }
+
+  const data = String(cq.data || "");
+  const [action, id] = data.split(":");
+  const now = Date.now();
+
+  if (action === "dep_ok" || action === "dep_no") {
+    const dep = await env.DB_LEDGER.prepare(`SELECT * FROM deposits WHERE deposit_id = ?`)
+      .bind(id)
+      .first();
+    if (!dep || dep.status !== "pending") {
+      await answerCallback(env.BOT_TOKEN, cq.id, "Solicitud ya procesada o inexistente");
+      return;
+    }
+
+    const depAmount = round2(dep.amount);
+
+    if (action === "dep_ok") {
+      await env.DB_CORE.prepare(
+        `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+      )
+        .bind(depAmount, now, dep.telegram_id)
+        .run();
+
+      const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+        .bind(dep.telegram_id)
+        .first();
+      const balAfter = round2(u?.balance ?? depAmount);
+
+      await env.DB_LEDGER.batch([
+        env.DB_LEDGER.prepare(
+          `UPDATE deposits SET status = 'approved', reviewed_by = ?, processed_at = ? WHERE deposit_id = ?`
+        ).bind(adminId, now, id),
+        env.DB_LEDGER.prepare(
+          `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+           VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?)`
+        ).bind(
+          `DEP_OK_${id}`,
+          dep.telegram_id,
+          depAmount,
+          balAfter,
+          id,
+          `Depósito aprobado (${dep.method})`,
+          now
+        ),
+      ]);
+
+      await sendTelegramMessage(env.BOT_TOKEN, {
+        chat_id: dep.telegram_id,
+        text: `✅ Tu depósito de *${escapeMarkdown(depAmount)}* \\(\`${escapeMarkdown(id)}\`\\) fue *aprobado*\\. Saldo actual: *${escapeMarkdown(balAfter)}*\\.`,
+        parse_mode: "MarkdownV2",
+      });
+      await answerCallback(env.BOT_TOKEN, cq.id, "Depósito aprobado");
+    } else {
+      await env.DB_LEDGER.prepare(
+        `UPDATE deposits SET status = 'rejected', reviewed_by = ?, processed_at = ? WHERE deposit_id = ?`
+      )
+        .bind(adminId, now, id)
+        .run();
+
+      await sendTelegramMessage(env.BOT_TOKEN, {
+        chat_id: dep.telegram_id,
+        text: `❌ Tu solicitud de depósito \\(\`${escapeMarkdown(id)}\`\\) fue *rechazada*\\.`,
+        parse_mode: "MarkdownV2",
+      });
+      await answerCallback(env.BOT_TOKEN, cq.id, "Depósito rechazado");
+    }
+    return;
+  }
+
+  if (action === "wdr_ok" || action === "wdr_no") {
+    const wdr = await env.DB_LEDGER.prepare(`SELECT * FROM withdrawals WHERE withdrawal_id = ?`)
+      .bind(id)
+      .first();
+    if (!wdr || wdr.status !== "pending") {
+      await answerCallback(env.BOT_TOKEN, cq.id, "Retiro ya procesado o inexistente");
+      return;
+    }
+
+    const wdrAmount = round2(wdr.amount);
+
+    if (action === "wdr_ok") {
+      const channel = env.RESULTS_CHANNEL || "@CarambolaPool_Oficial";
+      const proofMsgId = await publishWithdrawalProof(env, { ...wdr, amount: wdrAmount }, channel);
+
+      await env.DB_LEDGER.prepare(
+        `UPDATE withdrawals SET status = 'approved', proof_message_id = ?, reviewed_by = ?, processed_at = ?
+         WHERE withdrawal_id = ?`
+      )
+        .bind(proofMsgId, adminId, now, id)
+        .run();
+
+      await sendTelegramMessage(env.BOT_TOKEN, {
+        chat_id: wdr.telegram_id,
+        text: `✅ Tu retiro de *${escapeMarkdown(wdrAmount)}* \\(\`${escapeMarkdown(id)}\`\\) fue *aprobado* y publicado en ${escapeMarkdown(channel)}\\.`,
+        parse_mode: "MarkdownV2",
+      });
+      await answerCallback(env.BOT_TOKEN, cq.id, "Retiro aprobado y publicado");
+    } else {
+      await env.DB_CORE.prepare(
+        `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+      )
+        .bind(wdrAmount, now, wdr.telegram_id)
+        .run();
+
+      const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+        .bind(wdr.telegram_id)
+        .first();
+      const balAfter = round2(u?.balance ?? wdrAmount);
+
+      await env.DB_LEDGER.batch([
+        env.DB_LEDGER.prepare(
+          `UPDATE withdrawals SET status = 'rejected', reviewed_by = ?, processed_at = ? WHERE withdrawal_id = ?`
+        ).bind(adminId, now, id),
+        env.DB_LEDGER.prepare(
+          `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+           VALUES (?, ?, 'withdrawal_refund', ?, ?, ?, ?, ?)`
+        ).bind(
+          `WR_${id}`,
+          wdr.telegram_id,
+          wdrAmount,
+          balAfter,
+          id,
+          `Reembolso por retiro rechazado (${id})`,
+          now
+        ),
+      ]);
+
+      await sendTelegramMessage(env.BOT_TOKEN, {
+        chat_id: wdr.telegram_id,
+        text: `❌ Tu retiro de *${escapeMarkdown(wdrAmount)}* \\(\`${escapeMarkdown(id)}\`\\) fue *rechazado*\\. Saldo devuelto: *${escapeMarkdown(balAfter)}*\\.`,
+        parse_mode: "MarkdownV2",
+      });
+      await answerCallback(env.BOT_TOKEN, cq.id, "Retiro rechazado y saldo devuelto");
+    }
+  }
+}
+
+async function publishWithdrawalProof(env, wdr, channel) {
+  if (!env.BOT_TOKEN || !channel) return null;
+  const maskedUid = `***${String(wdr.telegram_id).slice(-4)}`;
+  const text =
+    `🧾 *Comprobante de Retiro — Carambola Pool*\n\n` +
+    `• *Referencia:* \`${escapeMarkdown(wdr.withdrawal_id)}\`\n` +
+    `• *Jugador:* \`${escapeMarkdown(maskedUid)}\`\n` +
+    `• *Monto:* \`${escapeMarkdown(wdr.amount)}\`\n` +
+    `• *Método:* ${escapeMarkdown(wdr.method)}\n` +
+    `• *Estado:* ✅ Pagado`;
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: channel,
+        text,
+        parse_mode: "MarkdownV2",
+      }),
+    });
+    const json = await res.json();
+    return json?.result?.message_id || null;
+  } catch {
+    return null;
+  }
+}
+
+async function notifyAdmins(token, payload) {
+  if (!token) return;
+  for (const adminId of ADMIN_TELEGRAM_IDS) {
+    await sendTelegramMessage(token, { ...payload, chat_id: adminId });
+  }
+}
+
+async function answerCallback(token, callbackQueryId, text, showAlert = false) {
+  if (!token || !callbackQueryId) return;
+  await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      callback_query_id: callbackQueryId,
+      text,
+      show_alert: showAlert,
+    }),
+  });
+}
+
+/* ==================== APUESTAS (POST /api/bet, MÍN. 0.10) ==================== */
 
 async function handlePlaceBet(request, env) {
   let body;
@@ -148,13 +551,13 @@ async function handlePlaceBet(request, env) {
 
   const pool = String(body?.pool || "").toLowerCase().trim();
   const selection = String(body?.selection ?? "").toLowerCase().trim();
-  const amount = Number(body?.amount);
+  const amount = round2(Number(body?.amount));
 
   if (!VALID_SELECTIONS[pool] || !VALID_SELECTIONS[pool].has(selection)) {
     return jsonResponse({ ok: false, error: "Pool o selección no válida" }, 400);
   }
-  if (!Number.isInteger(amount) || amount < MIN_BET_AMOUNT) {
-    return jsonResponse({ ok: false, error: `Monto mínimo: ${MIN_BET_AMOUNT}` }, 400);
+  if (!Number.isFinite(amount) || amount < MIN_BET_AMOUNT) {
+    return jsonResponse({ ok: false, error: `Apuesta mínima: ${MIN_BET_AMOUNT.toFixed(2)}` }, 400);
   }
 
   const now = Date.now();
@@ -163,7 +566,6 @@ async function handlePlaceBet(request, env) {
     return jsonResponse({ ok: false, error: "No hay ronda activa en este momento" }, 409);
   }
 
-  // Bloqueo estricto a los 30s antes del cierre
   if (round.status !== "open" || now >= round.lock_at) {
     if (round.status === "open") {
       await env.DB_BETS.prepare(
@@ -172,44 +574,40 @@ async function handlePlaceBet(request, env) {
         .bind(round.round_id)
         .run();
     }
-    return jsonResponse({ ok: false, error: "Apuestas cerradas (últimos 30 segundos de la ronda)" }, 409);
+    return jsonResponse({ ok: false, error: "Apuestas cerradas (últimos 10 segundos de la ronda)" }, 409);
   }
 
-  // 1. Descontar saldo atómicamente en DB_CORE
   const debitRes = await env.DB_CORE.prepare(
     `UPDATE users
-     SET balance = balance - ?, updated_at = ?
-     WHERE telegram_id = ? AND status = 'active' AND balance >= ?`
+     SET balance = ROUND(balance - ?, 2), updated_at = ?
+     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 2) >= ?`
   )
     .bind(amount, now, telegramId, amount)
     .run();
 
-  const changes = debitRes?.meta?.changes ?? 0;
-  if (changes === 0) {
+  if ((debitRes?.meta?.changes ?? 0) === 0) {
     return jsonResponse({ ok: false, error: "Saldo insuficiente o cuenta inactiva" }, 400);
   }
 
   const betId = `BET_${round.round_number}_${telegramId}_${now}_${crypto.randomUUID().slice(0, 6)}`;
 
   try {
-    // 2. Registrar apuesta y sumar volumen en DB_BETS
     await env.DB_BETS.batch([
       env.DB_BETS.prepare(
         `INSERT INTO bets (bet_id, round_id, telegram_id, pool, selection, amount, payout_amount, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', ?)`
       ).bind(betId, round.round_id, telegramId, pool, selection, amount, now),
       env.DB_BETS.prepare(
-        `UPDATE rounds SET total_volume = total_volume + ? WHERE round_id = ? AND status = 'open'`
+        `UPDATE rounds SET total_volume = ROUND(total_volume + ?, 2) WHERE round_id = ? AND status = 'open'`
       ).bind(amount, round.round_id),
     ]);
 
-    // 3. Leer saldo actualizado y registrar movimiento en DB_LEDGER
     const updatedUser = await env.DB_CORE.prepare(
       `SELECT balance FROM users WHERE telegram_id = ?`
     )
       .bind(telegramId)
       .first();
-    const balanceAfter = updatedUser?.balance ?? 0;
+    const balanceAfter = round2(updatedUser?.balance ?? 0);
 
     await env.DB_LEDGER.prepare(
       `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
@@ -235,10 +633,9 @@ async function handlePlaceBet(request, env) {
       amount,
       balance: balanceAfter,
     });
-  } catch (err) {
-    // Reembolso de seguridad si falla la escritura en DB_BETS o DB_LEDGER
+  } catch {
     await env.DB_CORE.prepare(
-      `UPDATE users SET balance = balance + ?, updated_at = ? WHERE telegram_id = ?`
+      `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
     )
       .bind(amount, Date.now(), telegramId)
       .run();
@@ -254,7 +651,6 @@ async function verifyTelegramInitData(initData, botToken) {
     if (!hash) return null;
 
     const authDate = Number(params.get("auth_date") || 0);
-    // Rechazar initData con más de 24 horas de antigüedad
     if (!authDate || Math.floor(Date.now() / 1000) - authDate > 86400) {
       return null;
     }
@@ -305,7 +701,7 @@ function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 
-/* ==================== MOTOR DE RONDAS (5 MIN / BLOQUEO 30S) ==================== */
+/* ==================== MOTOR DE RONDAS (3 MIN / BLOQUEO 10S) ==================== */
 
 async function processRoundLifecycle(env, allowTimers) {
   const now = Date.now();
@@ -331,7 +727,7 @@ async function processRoundLifecycle(env, allowTimers) {
 
     if (allowTimers) {
       const msToSettle = Math.max(0, round.settle_at - Date.now());
-      if (msToSettle <= 65_000) {
+      if (msToSettle <= 15_000) {
         await sleep(msToSettle);
         const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
           .bind(round.round_id)
@@ -355,7 +751,7 @@ async function processRoundLifecycle(env, allowTimers) {
       .run();
 
     const msToSettle = Math.max(0, round.settle_at - Date.now());
-    if (msToSettle <= 35_000) {
+    if (msToSettle <= 15_000) {
       await sleep(msToSettle);
       const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
         .bind(round.round_id)
@@ -405,6 +801,19 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
   return await getActiveRound(dbBets);
 }
 
+function pickLeastAmountOption(poolKey, totalsByOption) {
+  const options = POOL_OPTIONS[poolKey];
+  let minAmt = Infinity;
+  for (const opt of options) {
+    const amt = round2(totalsByOption.get(opt) || 0);
+    if (amt < minAmt) {
+      minAmt = amt;
+    }
+  }
+  const tied = options.filter((opt) => round2(totalsByOption.get(opt) || 0) === minAmt);
+  return tied[secureRandomInt(0, tied.length - 1)];
+}
+
 async function settleRound(round, env) {
   await env.DB_BETS.prepare(
     `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
@@ -412,9 +821,6 @@ async function settleRound(round, env) {
     .bind(round.round_id)
     .run();
 
-  const winNum = secureRandomInt(0, 9);
-  const winSize = winNum <= 4 ? "small" : "big";
-  const winColor = getWinningColor(winNum);
   const settledAt = Date.now();
 
   const betsRes = await env.DB_BETS.prepare(
@@ -430,6 +836,26 @@ async function settleRound(round, env) {
   let totalRefComm = 0;
   let totalJackpotAdd = 0;
 
+  const optionTotals = {
+    size: new Map(),
+    color: new Map(),
+    number: new Map(),
+  };
+
+  for (const bet of bets) {
+    const amt = round2(bet.amount);
+    totalVolume = round2(totalVolume + amt);
+    if (optionTotals[bet.pool]) {
+      const prev = round2(optionTotals[bet.pool].get(bet.selection) || 0);
+      optionTotals[bet.pool].set(bet.selection, round2(prev + amt));
+    }
+  }
+
+  const winSize = pickLeastAmountOption("size", optionTotals.size);
+  const winColor = pickLeastAmountOption("color", optionTotals.color);
+  const winNumberStr = pickLeastAmountOption("number", optionTotals.number);
+  const winNum = Number(winNumberStr);
+
   if (bets.length > 0) {
     const userIds = [...new Set(bets.map((b) => b.telegram_id))];
     const placeholders = userIds.map(() => "?").join(",");
@@ -441,13 +867,13 @@ async function settleRound(round, env) {
 
     const userMap = new Map();
     for (const u of usersRes.results || []) {
-      userMap.set(u.telegram_id, u);
+      userMap.set(u.telegram_id, { ...u, balance: round2(u.balance) });
     }
 
     const pools = {
       size: { gross: 0, net: 0, winSelection: winSize, winGross: 0 },
       color: { gross: 0, net: 0, winSelection: winColor, winGross: 0 },
-      number: { gross: 0, net: 0, winSelection: String(winNum), winGross: 0 },
+      number: { gross: 0, net: 0, winSelection: winNumberStr, winGross: 0 },
     };
 
     const refCredits = new Map();
@@ -457,13 +883,13 @@ async function settleRound(round, env) {
     const betUpdateStatements = [];
 
     for (const bet of bets) {
-      totalVolume += bet.amount;
+      const amt = round2(bet.amount);
       const p = pools[bet.pool];
       if (!p) continue;
 
-      const netForPool = Math.floor(bet.amount * PAYOUT_RATE);
-      const l1Share = Math.floor(bet.amount * L1_RATE);
-      const l2Share = Math.floor(bet.amount * L2_RATE);
+      const netForPool = round2(amt * PAYOUT_RATE);
+      const l1Share = round2(amt * L1_RATE);
+      const l2Share = round2(amt * L2_RATE);
       const user = userMap.get(bet.telegram_id);
 
       let actualL1 = 0;
@@ -472,43 +898,44 @@ async function settleRound(round, env) {
       if (user?.referrer_l1 && l1Share > 0) {
         actualL1 = l1Share;
         const prev = refCredits.get(user.referrer_l1) || { l1: 0, l2: 0 };
-        prev.l1 += l1Share;
+        prev.l1 = round2(prev.l1 + l1Share);
         refCredits.set(user.referrer_l1, prev);
       }
 
       if (user?.referrer_l2 && l2Share > 0) {
         actualL2 = l2Share;
         const prev = refCredits.get(user.referrer_l2) || { l1: 0, l2: 0 };
-        prev.l2 += l2Share;
+        prev.l2 = round2(prev.l2 + l2Share);
         refCredits.set(user.referrer_l2, prev);
       }
 
-      const refUsed = actualL1 + actualL2;
-      const houseShare = bet.amount - netForPool - refUsed;
+      const refUsed = round2(actualL1 + actualL2);
+      const houseShare = round2(amt - netForPool - refUsed);
 
-      totalRefComm += refUsed;
-      totalHouseComm += houseShare;
+      totalRefComm = round2(totalRefComm + refUsed);
+      totalHouseComm = round2(totalHouseComm + houseShare);
 
-      p.gross += bet.amount;
-      p.net += netForPool;
+      p.gross = round2(p.gross + amt);
+      p.net = round2(p.net + netForPool);
       if (bet.selection === p.winSelection) {
-        p.winGross += bet.amount;
+        p.winGross = round2(p.winGross + amt);
       }
 
       const st = userStatsDelta.get(bet.telegram_id) || { bets: 0, wins: 0, wagered: 0, won: 0 };
       st.bets += 1;
-      st.wagered += bet.amount;
+      st.wagered = round2(st.wagered + amt);
       userStatsDelta.set(bet.telegram_id, st);
     }
 
     for (const poolKey of ["size", "color", "number"]) {
       const p = pools[poolKey];
       if (p.net > 0 && p.winGross === 0) {
-        totalJackpotAdd += p.net;
+        totalJackpotAdd = round2(totalJackpotAdd + p.net);
       }
     }
 
     for (const bet of bets) {
+      const amt = round2(bet.amount);
       const p = pools[bet.pool];
       if (!p || bet.selection !== p.winSelection || p.winGross === 0) {
         betUpdateStatements.push(
@@ -519,19 +946,21 @@ async function settleRound(round, env) {
         continue;
       }
 
-      const grossPayout = Math.floor((bet.amount / p.winGross) * p.net);
-      const profit = Math.max(0, grossPayout - bet.amount);
-      const jackpotTax = Math.floor(profit * JACKPOT_TAX_RATE);
-      const netPayout = grossPayout - jackpotTax;
+      const grossPayout = round2((amt / p.winGross) * p.net);
+      const profit = Math.max(0, round2(grossPayout - amt));
+      const jackpotTax = round2(profit * JACKPOT_TAX_RATE);
+      const netPayout = round2(grossPayout - jackpotTax);
 
-      totalPayout += netPayout;
-      totalJackpotAdd += jackpotTax;
+      totalPayout = round2(totalPayout + netPayout);
+      totalJackpotAdd = round2(totalJackpotAdd + jackpotTax);
 
-      userBalanceDelta.set(bet.telegram_id, (userBalanceDelta.get(bet.telegram_id) || 0) + netPayout);
+      const prevDelta = round2(userBalanceDelta.get(bet.telegram_id) || 0);
+      const nextDelta = round2(prevDelta + netPayout);
+      userBalanceDelta.set(bet.telegram_id, nextDelta);
 
       const st = userStatsDelta.get(bet.telegram_id);
       st.wins += 1;
-      st.won += netPayout;
+      st.won = round2(st.won + netPayout);
 
       betUpdateStatements.push(
         env.DB_BETS.prepare(
@@ -539,7 +968,7 @@ async function settleRound(round, env) {
         ).bind(netPayout, settledAt, bet.bet_id)
       );
 
-      const currentBal = (userMap.get(bet.telegram_id)?.balance || 0) + userBalanceDelta.get(bet.telegram_id);
+      const currentBal = round2((userMap.get(bet.telegram_id)?.balance || 0) + nextDelta);
       ledgerStatements.push(
         env.DB_LEDGER.prepare(
           `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
@@ -564,17 +993,17 @@ async function settleRound(round, env) {
     for (const [uid, delta] of userBalanceDelta.entries()) {
       coreStatements.push(
         env.DB_CORE.prepare(
-          `UPDATE users SET balance = balance + ?, updated_at = ? WHERE telegram_id = ?`
-        ).bind(delta, settledAt, uid)
+          `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+        ).bind(round2(delta), settledAt, uid)
       );
     }
 
     for (const [refId, credit] of refCredits.entries()) {
-      const totalRef = credit.l1 + credit.l2;
+      const totalRef = round2(credit.l1 + credit.l2);
       if (totalRef <= 0) continue;
       coreStatements.push(
         env.DB_CORE.prepare(
-          `UPDATE users SET balance = balance + ?, referral_earnings = referral_earnings + ?, updated_at = ? WHERE telegram_id = ?`
+          `UPDATE users SET balance = ROUND(balance + ?, 2), referral_earnings = ROUND(referral_earnings + ?, 2), updated_at = ? WHERE telegram_id = ?`
         ).bind(totalRef, totalRef, settledAt, refId)
       );
       ledgerStatements.push(
@@ -608,8 +1037,8 @@ async function settleRound(round, env) {
            ON CONFLICT(telegram_id) DO UPDATE SET
              total_bets = total_bets + excluded.total_bets,
              total_wins = total_wins + excluded.total_wins,
-             total_wagered = total_wagered + excluded.total_wagered,
-             total_won = total_won + excluded.total_won,
+             total_wagered = ROUND(total_wagered + excluded.total_wagered, 2),
+             total_won = ROUND(total_won + excluded.total_won, 2),
              updated_at = excluded.updated_at`
         ).bind(uid, st.bets, st.wins, st.wagered, st.won, settledAt)
       );
@@ -623,7 +1052,7 @@ async function settleRound(round, env) {
   const lastJackpot = await env.DB_HISTORY.prepare(
     `SELECT pool_balance_after FROM jackpot_ledger ORDER BY created_at DESC LIMIT 1`
   ).first();
-  currentJackpotPool = (lastJackpot?.pool_balance_after || 0) + totalJackpotAdd;
+  currentJackpotPool = round2((lastJackpot?.pool_balance_after || 0) + totalJackpotAdd);
 
   if (totalJackpotAdd > 0) {
     await env.DB_HISTORY.prepare(
@@ -683,15 +1112,15 @@ async function publishRoundResultToChannel(env, data) {
 
   const colorLabel =
     data.winColor === "green" ? "🟢 Verde" : data.winColor === "red" ? "🔴 Rojo" : "🟣 Violeta";
-  const sizeLabel = data.winSize === "big" ? "⬆️ Grande (5–9)" : "⬇️ Pequeño (0–4)";
+  const sizeLabel = data.winSize === "big" ? "⬆️ Grande (Menor monto)" : "⬇️ Pequeño (Menor monto)";
 
   const text =
     `🎱 *Resultado Oficial — Ronda #${data.roundNumber}*\n\n` +
-    `🔢 *Número:* \`${data.winNum}\`\n` +
-    `📏 *Tamaño:* ${escapeMarkdown(sizeLabel)}\n` +
-    `🎨 *Color:* ${escapeMarkdown(colorLabel)}\n\n` +
-    `💰 *Volumen:* \`${data.totalVolume}\` \\| 🏆 *Premios:* \`${data.totalPayout}\`\n` +
-    `🎰 *Jackpot Acumulado:* \`${data.jackpotPool}\``;
+    `🔢 *Número ganador:* \`${data.winNum}\`\n` +
+    `📏 *Tamaño ganador:* ${escapeMarkdown(sizeLabel)}\n` +
+    `🎨 *Color ganador:* ${escapeMarkdown(colorLabel)}\n\n` +
+    `💰 *Volumen:* \`${escapeMarkdown(data.totalVolume)}\` \\| 🏆 *Premios:* \`${escapeMarkdown(data.totalPayout)}\`\n` +
+    `🎰 *Jackpot Acumulado:* \`${escapeMarkdown(data.jackpotPool)}\``;
 
   try {
     const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
@@ -710,9 +1139,14 @@ async function publishRoundResultToChannel(env, data) {
   }
 }
 
-/* ==================== BOT TELEGRAM (/START) ==================== */
+/* ==================== BOT TELEGRAM (/START & CALLBACKS) ==================== */
 
 async function handleTelegramUpdate(update, env) {
+  if (update?.callback_query) {
+    await handleAdminCallback(update.callback_query, env);
+    return;
+  }
+
   const msg = update?.message;
   if (!msg || !msg.from || typeof msg.text !== "string") return;
 
@@ -787,8 +1221,9 @@ async function handleTelegramUpdate(update, env) {
 
   const welcomeText =
     `🎱 *Bienvenido a Carambola Pool*, ${escapeMarkdown(firstName)}\\!\n\n` +
-    `• Rondas cada *5 min* con cierre *30s* antes\\.\n` +
-    `• 3 pools: *Tamaño*, *Color* y *Número \\(0\\-9\\)*\\.\n` +
+    `• Rondas cada *3 min* con cierre *10s* antes\\.\n` +
+    `• Apuesta mínima: *0\\.10* en *Tamaño*, *Color* y *Número \\(0\\-9\\)*\\.\n` +
+    `• Gana la opción con *menor monto apostado* en cada pool\\.\n` +
     `• Pago del *94%* \\(comisión *6%*: *4\\.5%* casa, *1%* L1, *0\\.5%* L2\\) y *10%* al Jackpot\\.\n\n` +
     `📢 Resultados en vivo: ${escapeMarkdown(resultsChannel)}\n` +
     `🔗 Tu enlace de referido:\n\`${inviteLink}\``;
@@ -808,9 +1243,10 @@ async function handleTelegramUpdate(update, env) {
 
 /* ==================== UTILIDADES ==================== */
 
-function getWinningColor(num) {
-  if (num === 0 || num === 5) return "violet";
-  return num % 2 === 1 ? "green" : "red";
+function round2(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
 function secureRandomInt(min, max) {
@@ -860,6 +1296,7 @@ function renderMiniAppHtml(env) {
     body { margin: 0; font-family: system-ui, sans-serif; background: #0e131f; color: #f3f6fc; padding: 16px; }
     .card { max-width: 480px; margin: 0 auto 14px; background: #172033; border: 1px solid #273552; border-radius: 14px; padding: 16px; }
     h1 { margin: 0 0 6px; font-size: 20px; }
+    h2 { margin: 0 0 8px; font-size: 15px; }
     p { margin: 6px 0; color: #b8c4dc; font-size: 13px; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge { display: inline-block; background: #1f3b2c; color: #6ee7a8; padding: 4px 10px; border-radius: 999px; font-size: 12px; }
@@ -872,9 +1309,10 @@ function renderMiniAppHtml(env) {
     .opt { padding: 10px 6px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #f8fafc; font-weight: 600; cursor: pointer; text-align: center; }
     .opt.selected { border-color: #22c55e; background: #143324; color: #86efac; }
     .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
-    input[type="number"] { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0e131f; color: #fff; font-size: 15px; }
-    .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 8px; }
-    .btn-bet:disabled { opacity: 0.45; cursor: not-allowed; }
+    input, select { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0e131f; color: #fff; font-size: 14px; margin-bottom: 8px; }
+    .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 4px; }
+    .btn-sec { width: 100%; padding: 10px; border: none; border-radius: 10px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+    .btn-bet:disabled, .btn-sec:disabled { opacity: 0.45; cursor: not-allowed; }
     .status-msg { margin-top: 8px; font-size: 13px; min-height: 18px; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 6px; background: #22304d; font-size: 12px; margin: 2px; }
   </style>
@@ -886,11 +1324,12 @@ function renderMiniAppHtml(env) {
       <span id="balance-view" style="font-weight:700;">Saldo: --</span>
     </div>
     <h1 style="margin-top:10px;">🎱 Carambola Pool</h1>
-    <p id="round-info">Cargando ronda...</p>
+    <p id="round-info">Cargando ronda (3 min · bloqueo 10s)...</p>
     <p id="tg-user">Sesión: cargando...</p>
   </div>
 
   <div class="card">
+    <h2>Apuestas (Menor Monto Gana · Mín. 0.10)</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="size">Tamaño</button>
       <button type="button" class="tab" data-pool="color">Color</button>
@@ -899,17 +1338,50 @@ function renderMiniAppHtml(env) {
 
     <div id="options-container" class="grid-opts"></div>
 
-    <p>Monto de apuesta:</p>
-    <input id="bet-amount" type="number" min="1" step="1" value="10" />
+    <p>Monto de apuesta (mín. 0.10):</p>
+    <input id="bet-amount" type="number" min="0.1" step="0.1" value="0.1" style="margin-bottom:4px;" />
     <div class="amounts">
+      <button type="button" class="opt amt-btn" data-amt="0.1">0.10</button>
+      <button type="button" class="opt amt-btn" data-amt="1">1</button>
+      <button type="button" class="opt amt-btn" data-amt="5">5</button>
       <button type="button" class="opt amt-btn" data-amt="10">10</button>
-      <button type="button" class="opt amt-btn" data-amt="50">50</button>
-      <button type="button" class="opt amt-btn" data-amt="100">100</button>
-      <button type="button" class="opt amt-btn" data-amt="500">500</button>
     </div>
 
     <button id="btn-place-bet" type="button" class="btn-bet">Confirmar Apuesta</button>
     <div id="bet-feedback" class="status-msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>Depósitos y Retiros</h2>
+    <div class="tabs" style="grid-template-columns: repeat(2, 1fr);">
+      <button type="button" id="wtab-dep" class="tab active">Depositar</button>
+      <button type="button" id="wtab-wdr" class="tab">Retirar</button>
+    </div>
+
+    <div id="form-deposit">
+      <input id="dep-amount" type="number" min="0.1" step="0.1" placeholder="Monto a depositar (mín. 0.10)" />
+      <select id="dep-method">
+        <option value="Transferencia">Transferencia</option>
+        <option value="Cripto">Cripto</option>
+        <option value="Efectivo">Efectivo</option>
+      </select>
+      <input id="dep-ref" type="text" placeholder="Referencia o detalle del comprobante" />
+      <button id="btn-deposit" type="button" class="btn-sec">Enviar Solicitud de Depósito</button>
+    </div>
+
+    <div id="form-withdraw" style="display:none;">
+      <input id="wdr-amount" type="number" min="0.1" step="0.1" placeholder="Monto a retirar (mín. 0.10)" />
+      <select id="wdr-method">
+        <option value="Transferencia">Transferencia</option>
+        <option value="Cripto">Cripto</option>
+        <option value="Efectivo">Efectivo</option>
+      </select>
+      <input id="wdr-dest" type="text" placeholder="Cuenta, wallet o destino del retiro" />
+      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar Retiro</button>
+    </div>
+
+    <div id="wallet-feedback" class="status-msg"></div>
+    <div id="wallet-history" style="margin-top:8px;"></div>
   </div>
 
   <div class="card">
@@ -932,12 +1404,13 @@ function renderMiniAppHtml(env) {
     let currentPool = "size";
     let currentSelection = "small";
     let roundData = null;
+    let poolTotals = null;
     let serverOffset = 0;
 
     const POOL_OPTIONS = {
       size: [
-        { val: "small", label: "⬇️ Pequeño (0–4)" },
-        { val: "big", label: "⬆️ Grande (5–9)" }
+        { val: "small", label: "⬇️ Pequeño" },
+        { val: "big", label: "⬆️ Grande" }
       ],
       color: [
         { val: "green", label: "🟢 Verde" },
@@ -946,6 +1419,25 @@ function renderMiniAppHtml(env) {
       ],
       number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({ val: n, label: n }))
     };
+
+    function getOptionStats(pool, val) {
+      const totals = (poolTotals && poolTotals[pool]) || {};
+      const optAmt = Number(totals[val] || 0);
+      const poolAmt = Object.values(totals).reduce((acc, n) => acc + Number(n || 0), 0);
+      const netPool = poolAmt * 0.94;
+      const sharePct = poolAmt > 0 ? ((optAmt / poolAmt) * 100).toFixed(0) : "0";
+
+      let payoutPctLabel;
+      if (optAmt > 0 && netPool > 0) {
+        const pct = Math.round((netPool / optAmt) * 100);
+        payoutPctLabel = pct + "% est.";
+      } else {
+        const baseMult = pool === "size" ? 188 : pool === "color" ? 282 : 940;
+        payoutPctLabel = "~" + baseMult + "%";
+      }
+
+      return { payoutPctLabel, sharePct: sharePct + "% pool" };
+    }
 
     function renderOptions() {
       const box = document.getElementById("options-container");
@@ -956,10 +1448,13 @@ function renderMiniAppHtml(env) {
       }
       box.innerHTML = "";
       for (const opt of list) {
+        const st = getOptionStats(currentPool, opt.val);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "opt" + (opt.val === currentSelection ? " selected" : "");
-        btn.textContent = opt.label;
+        btn.innerHTML =
+          "<div>" + opt.label + "</div>" +
+          '<div style="font-size:11px;opacity:0.85;margin-top:3px;">' + st.payoutPctLabel + " · " + st.sharePct + "</div>";
         btn.onclick = () => {
           currentSelection = opt.val;
           renderOptions();
@@ -968,14 +1463,28 @@ function renderMiniAppHtml(env) {
       }
     }
 
-    document.querySelectorAll(".tab").forEach(tab => {
+    document.querySelectorAll(".tab[data-pool]").forEach(tab => {
       tab.onclick = () => {
-        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+        document.querySelectorAll(".tab[data-pool]").forEach(t => t.classList.remove("active"));
         tab.classList.add("active");
         currentPool = tab.dataset.pool;
         renderOptions();
       };
     });
+
+    document.getElementById("wtab-dep").onclick = () => {
+      document.getElementById("wtab-dep").classList.add("active");
+      document.getElementById("wtab-wdr").classList.remove("active");
+      document.getElementById("form-deposit").style.display = "block";
+      document.getElementById("form-withdraw").style.display = "none";
+    };
+
+    document.getElementById("wtab-wdr").onclick = () => {
+      document.getElementById("wtab-wdr").classList.add("active");
+      document.getElementById("wtab-dep").classList.remove("active");
+      document.getElementById("form-withdraw").style.display = "block";
+      document.getElementById("form-deposit").style.display = "none";
+    };
 
     document.querySelectorAll(".amt-btn").forEach(b => {
       b.onclick = () => {
@@ -992,17 +1501,28 @@ function renderMiniAppHtml(env) {
 
         serverOffset = data.server_time - Date.now();
         roundData = data.round;
+        poolTotals = data.pool_totals || null;
 
         if (data.user) {
-          document.getElementById("balance-view").textContent = "Saldo: " + data.user.balance;
+          document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
           const betsBox = document.getElementById("my-bets");
           if (!data.user.round_bets || data.user.round_bets.length === 0) {
             betsBox.textContent = "Ninguna aún";
           } else {
             betsBox.innerHTML = data.user.round_bets.map(b =>
-              '<span class="pill">' + b.pool + ": " + b.selection + " (" + b.amount + ")</span>"
+              '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>"
             ).join(" ");
           }
+
+          const whBox = document.getElementById("wallet-history");
+          const items = [];
+          for (const d of (data.user.deposits || [])) {
+            items.push('<span class="pill">Dep +' + Number(d.amount).toFixed(2) + " [" + d.status + "]</span>");
+          }
+          for (const w of (data.user.withdrawals || [])) {
+            items.push('<span class="pill">Ret -' + Number(w.amount).toFixed(2) + " [" + w.status + "]</span>");
+          }
+          whBox.innerHTML = items.join(" ");
         }
 
         const recBox = document.getElementById("recent-list");
@@ -1013,6 +1533,7 @@ function renderMiniAppHtml(env) {
             '<span class="pill">#' + r.round_number + " → " + r.winning_number + " (" + r.winning_size + "/" + r.winning_color + ")</span>"
           ).join(" ");
         }
+        renderOptions();
         updateClock();
       } catch {}
     }
@@ -1029,7 +1550,7 @@ function renderMiniAppHtml(env) {
         "Ronda #" + roundData.round_number + " · " + (isLocked ? "BLOQUEADA" : "ABIERTA") + " · Cierre en " + secsLeft + "s";
 
       if (isLocked) {
-        badge.textContent = "🔒 Bloqueada (30s)";
+        badge.textContent = "🔒 Bloqueada (10s)";
         badge.className = "badge locked";
         btn.disabled = true;
       } else {
@@ -1047,12 +1568,7 @@ function renderMiniAppHtml(env) {
         const res = await fetch("/api/bet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            initData,
-            pool: currentPool,
-            selection: currentSelection,
-            amount
-          })
+          body: JSON.stringify({ initData, pool: currentPool, selection: currentSelection, amount })
         });
         const data = await res.json();
         if (!data.ok) {
@@ -1060,8 +1576,66 @@ function renderMiniAppHtml(env) {
           fb.textContent = data.error || "No se pudo apostar";
           return;
         }
+        document.getElementById("balance-view").textContent = "Saldo: " + Number(data.balance).toFixed(2);
         fb.style.color = "#86efac";
-        fb.textContent = "Apuesta registrada: " + data.pool + " → " + data.selection + " (" + data.amount + ")";
+        fb.textContent = "Apuesta registrada: " + data.pool + " → " + data.selection + " (" + Number(data.amount).toFixed(2) + ")";
+        await refreshState();
+      } catch {
+        fb.style.color = "#fca5a5";
+        fb.textContent = "Error de red";
+      }
+    };
+
+    document.getElementById("btn-deposit").onclick = async () => {
+      const fb = document.getElementById("wallet-feedback");
+      const amount = Number(document.getElementById("dep-amount").value);
+      const method = document.getElementById("dep-method").value;
+      const tx_reference = document.getElementById("dep-ref").value.trim();
+      fb.textContent = "Enviando depósito...";
+      try {
+        const res = await fetch("/api/wallet/deposit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initData, amount, method, tx_reference })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          fb.style.color = "#fca5a5";
+          fb.textContent = data.error || "Error al depositar";
+          return;
+        }
+        fb.style.color = "#86efac";
+        fb.textContent = "Depósito enviado (" + data.deposit_id + "). Pendiente de aprobación.";
+        document.getElementById("dep-ref").value = "";
+        await refreshState();
+      } catch {
+        fb.style.color = "#fca5a5";
+        fb.textContent = "Error de red";
+      }
+    };
+
+    document.getElementById("btn-withdraw").onclick = async () => {
+      const fb = document.getElementById("wallet-feedback");
+      const amount = Number(document.getElementById("wdr-amount").value);
+      const method = document.getElementById("wdr-method").value;
+      const destination = document.getElementById("wdr-dest").value.trim();
+      fb.textContent = "Enviando retiro...";
+      try {
+        const res = await fetch("/api/wallet/withdraw", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initData, amount, method, destination })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          fb.style.color = "#fca5a5";
+          fb.textContent = data.error || "Error al retirar";
+          return;
+        }
+        document.getElementById("balance-view").textContent = "Saldo: " + Number(data.balance).toFixed(2);
+        fb.style.color = "#86efac";
+        fb.textContent = "Retiro solicitado (" + data.withdrawal_id + ").";
+        document.getElementById("wdr-dest").value = "";
         await refreshState();
       } catch {
         fb.style.color = "#fca5a5";
@@ -1072,7 +1646,7 @@ function renderMiniAppHtml(env) {
     renderOptions();
     refreshState();
     setInterval(updateClock, 1000);
-    setInterval(refreshState, 10000);
+    setInterval(refreshState, 8000);
   </script>
 </body>
 </html>`;
