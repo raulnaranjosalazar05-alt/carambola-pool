@@ -1634,10 +1634,11 @@ function renderMiniAppHtml(env) {
     .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
     .tab { padding: 8px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #cbd5e1; font-weight: 600; cursor: pointer; }
     .tab.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
-    .grid-opts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
+    .grid-opts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 6px; }
     .grid-nums { grid-template-columns: repeat(5, 1fr); }
     .opt { padding: 10px 6px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #f8fafc; font-weight: 600; cursor: pointer; text-align: center; }
     .opt.selected { border-color: #22c55e; background: #143324; color: #86efac; }
+    .disclaimer { font-size: 11px; color: #94a3b8; margin: 4px 0 10px; word-break: normal; }
     .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
     input { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0e131f; color: #fff; font-size: 14px; margin-bottom: 8px; }
     .fixed-method { padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
@@ -1671,6 +1672,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="options-container" class="grid-opts"></div>
+    <p class="disclaimer">* Retorno estimado en vivo (se mueve hasta el cierre según el pozo; no es fijo ni garantizado y está sujeto a aporte al Jackpot).</p>
 
     <p>Monto de apuesta (mín. 0.10):</p>
     <input id="bet-amount" type="text" inputmode="decimal" value="0.10" style="margin-bottom:4px;" />
