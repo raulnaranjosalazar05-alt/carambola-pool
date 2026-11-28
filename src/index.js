@@ -35,7 +35,7 @@ export default {
       });
     }
 
-    // Estado de ronda + porcentajes por opción + últimos resultados + saldo y movimientos del usuario
+    // Estado de ronda + últimos resultados + saldo y movimientos del usuario
     if (request.method === "GET" && url.pathname === "/api/state") {
       const now = Date.now();
       let round = await getActiveRound(env.DB_BETS);
@@ -45,25 +45,6 @@ export default {
 
       if (round && now >= round.settle_at && round.status !== "settled") {
         ctx.waitUntil(processRoundLifecycle(env, false));
-      }
-
-      const poolAggRes = await env.DB_BETS.prepare(
-        `SELECT pool, selection, COALESCE(SUM(amount), 0) AS total
-         FROM bets WHERE round_id = ? GROUP BY pool, selection`
-      )
-        .bind(round.round_id)
-        .all();
-
-      const poolTotals = {
-        size: { small: 0, big: 0 },
-        color: { green: 0, red: 0, violet: 0 },
-        number: { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0, "7": 0, "8": 0, "9": 0 },
-      };
-
-      for (const row of poolAggRes.results || []) {
-        if (poolTotals[row.pool] && Object.prototype.hasOwnProperty.call(poolTotals[row.pool], row.selection)) {
-          poolTotals[row.pool][row.selection] = round2(row.total);
-        }
       }
 
       const recent = await env.DB_HISTORY.prepare(
@@ -118,7 +99,6 @@ export default {
         ok: true,
         server_time: now,
         round,
-        pool_totals: poolTotals,
         recent: recent.results || [],
         user: userState,
       });
@@ -801,6 +781,15 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
   return await getActiveRound(dbBets);
 }
 
+function getColorForNumber(num) {
+  if (num === 0 || num === 5) return "violet";
+  return num % 2 === 1 ? "green" : "red";
+}
+
+function getSizeForNumber(num) {
+  return num <= 4 ? "small" : "big";
+}
+
 function pickLeastAmountOption(poolKey, totalsByOption) {
   const options = POOL_OPTIONS[poolKey];
   let minAmt = Infinity;
@@ -851,10 +840,11 @@ async function settleRound(round, env) {
     }
   }
 
-  const winSize = pickLeastAmountOption("size", optionTotals.size);
-  const winColor = pickLeastAmountOption("color", optionTotals.color);
+  // Número ganador por menor monto apostado (desempate aleatorio si empatan); tamaño y color coherentes con el número
   const winNumberStr = pickLeastAmountOption("number", optionTotals.number);
   const winNum = Number(winNumberStr);
+  const winSize = getSizeForNumber(winNum);
+  const winColor = getColorForNumber(winNum);
 
   if (bets.length > 0) {
     const userIds = [...new Set(bets.map((b) => b.telegram_id))];
@@ -1112,13 +1102,13 @@ async function publishRoundResultToChannel(env, data) {
 
   const colorLabel =
     data.winColor === "green" ? "🟢 Verde" : data.winColor === "red" ? "🔴 Rojo" : "🟣 Violeta";
-  const sizeLabel = data.winSize === "big" ? "⬆️ Grande (Menor monto)" : "⬇️ Pequeño (Menor monto)";
+  const sizeLabel = data.winSize === "big" ? "⬆️ Grande (5–9)" : "⬇️ Pequeño (0–4)";
 
   const text =
     `🎱 *Resultado Oficial — Ronda #${data.roundNumber}*\n\n` +
-    `🔢 *Número ganador:* \`${data.winNum}\`\n` +
-    `📏 *Tamaño ganador:* ${escapeMarkdown(sizeLabel)}\n` +
-    `🎨 *Color ganador:* ${escapeMarkdown(colorLabel)}\n\n` +
+    `🔢 *Número:* \`${data.winNum}\`\n` +
+    `📏 *Tamaño:* ${escapeMarkdown(sizeLabel)}\n` +
+    `🎨 *Color:* ${escapeMarkdown(colorLabel)}\n\n` +
     `💰 *Volumen:* \`${escapeMarkdown(data.totalVolume)}\` \\| 🏆 *Premios:* \`${escapeMarkdown(data.totalPayout)}\`\n` +
     `🎰 *Jackpot Acumulado:* \`${escapeMarkdown(data.jackpotPool)}\``;
 
@@ -1223,7 +1213,6 @@ async function handleTelegramUpdate(update, env) {
     `🎱 *Bienvenido a Carambola Pool*, ${escapeMarkdown(firstName)}\\!\n\n` +
     `• Rondas cada *3 min* con cierre *10s* antes\\.\n` +
     `• Apuesta mínima: *0\\.10* en *Tamaño*, *Color* y *Número \\(0\\-9\\)*\\.\n` +
-    `• Gana la opción con *menor monto apostado* en cada pool\\.\n` +
     `• Pago del *94%* \\(comisión *6%*: *4\\.5%* casa, *1%* L1, *0\\.5%* L2\\) y *10%* al Jackpot\\.\n\n` +
     `📢 Resultados en vivo: ${escapeMarkdown(resultsChannel)}\n` +
     `🔗 Tu enlace de referido:\n\`${inviteLink}\``;
@@ -1329,7 +1318,7 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div class="card">
-    <h2>Apuestas (Menor Monto Gana · Mín. 0.10)</h2>
+    <h2>Apuestas (Mín. 0.10)</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="size">Tamaño</button>
       <button type="button" class="tab" data-pool="color">Color</button>
@@ -1404,7 +1393,6 @@ function renderMiniAppHtml(env) {
     let currentPool = "size";
     let currentSelection = "small";
     let roundData = null;
-    let poolTotals = null;
     let serverOffset = 0;
 
     const POOL_OPTIONS = {
@@ -1420,25 +1408,6 @@ function renderMiniAppHtml(env) {
       number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({ val: n, label: n }))
     };
 
-    function getOptionStats(pool, val) {
-      const totals = (poolTotals && poolTotals[pool]) || {};
-      const optAmt = Number(totals[val] || 0);
-      const poolAmt = Object.values(totals).reduce((acc, n) => acc + Number(n || 0), 0);
-      const netPool = poolAmt * 0.94;
-      const sharePct = poolAmt > 0 ? ((optAmt / poolAmt) * 100).toFixed(0) : "0";
-
-      let payoutPctLabel;
-      if (optAmt > 0 && netPool > 0) {
-        const pct = Math.round((netPool / optAmt) * 100);
-        payoutPctLabel = pct + "% est.";
-      } else {
-        const baseMult = pool === "size" ? 188 : pool === "color" ? 282 : 940;
-        payoutPctLabel = "~" + baseMult + "%";
-      }
-
-      return { payoutPctLabel, sharePct: sharePct + "% pool" };
-    }
-
     function renderOptions() {
       const box = document.getElementById("options-container");
       box.className = "grid-opts" + (currentPool === "number" ? " grid-nums" : "");
@@ -1448,13 +1417,10 @@ function renderMiniAppHtml(env) {
       }
       box.innerHTML = "";
       for (const opt of list) {
-        const st = getOptionStats(currentPool, opt.val);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "opt" + (opt.val === currentSelection ? " selected" : "");
-        btn.innerHTML =
-          "<div>" + opt.label + "</div>" +
-          '<div style="font-size:11px;opacity:0.85;margin-top:3px;">' + st.payoutPctLabel + " · " + st.sharePct + "</div>";
+        btn.textContent = opt.label;
         btn.onclick = () => {
           currentSelection = opt.val;
           renderOptions();
@@ -1501,7 +1467,6 @@ function renderMiniAppHtml(env) {
 
         serverOffset = data.server_time - Date.now();
         roundData = data.round;
-        poolTotals = data.pool_totals || null;
 
         if (data.user) {
           document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
@@ -1533,7 +1498,6 @@ function renderMiniAppHtml(env) {
             '<span class="pill">#' + r.round_number + " → " + r.winning_number + " (" + r.winning_size + "/" + r.winning_color + ")</span>"
           ).join(" ");
         }
-        renderOptions();
         updateClock();
       } catch {}
     }
