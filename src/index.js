@@ -1093,6 +1093,15 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
   return await getActiveRound(dbBets);
 }
 
+function getSizeFromNumber(num) {
+  return num <= 4 ? "small" : "big";
+}
+
+function getColorFromNumber(num) {
+  if (num === 0 || num === 5) return "violet";
+  return num % 2 === 0 ? "red" : "green";
+}
+
 function pickLeastAmountOption(poolKey, totalsByOption) {
   const options = POOL_OPTIONS[poolKey];
   let minAmt = Infinity;
@@ -1143,10 +1152,11 @@ async function settleRound(round, env) {
     }
   }
 
-  const winSize = pickLeastAmountOption("size", optionTotals.size);
-  const winColor = pickLeastAmountOption("color", optionTotals.color);
+    // Regla de monto menor ganador por número, derivando tamaño y color de forma coherente
   const winNumberStr = pickLeastAmountOption("number", optionTotals.number);
   const winNum = Number(winNumberStr);
+  const winSize = getSizeFromNumber(winNum);
+  const winColor = getColorFromNumber(winNum);
 
   if (bets.length > 0) {
     const userIds = [...new Set(bets.map((b) => b.telegram_id))];
@@ -1630,7 +1640,10 @@ function renderMiniAppHtml(env) {
     .opt.selected { border-color: #22c55e; background: #143324; color: #86efac; }
     .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
     input { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0e131f; color: #fff; font-size: 14px; margin-bottom: 8px; }
-    .fixed-method { padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; word-break: break-all; }
+    .fixed-method { padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+    .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3b5c; background: #101726; margin-bottom: 8px; }
+    .wallet-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: #86efac; word-break: break-all; user-select: all; }
+    .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
     .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 4px; }
     .btn-sec { width: 100%; padding: 10px; border: none; border-radius: 10px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
     .btn-bet:disabled, .btn-sec:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -1680,7 +1693,11 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="form-deposit">
-      <div class="fixed-method">USDT BEP20 · Mín. 1.00 · Envía a: ${depAddr}</div>
+      <div class="fixed-method">Método: USDT BEP20 · Mínimo: 1.00 USDT BEP20</div>
+      <div class="wallet-box">
+        <span id="deposit-address-text" class="wallet-addr">${depAddr}</span>
+        <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
+      </div>
       <input id="dep-ref" type="text" placeholder="Hash de transacción 0x... (USDT BEP20)" />
       <button id="btn-deposit" type="button" class="btn-sec">Acreditar Depósito Automático</button>
     </div>
@@ -1806,6 +1823,46 @@ function renderMiniAppHtml(env) {
         document.getElementById("bet-amount").value = b.dataset.amt;
       };
     });
+
+    document.getElementById("btn-copy-addr").onclick = async () => {
+      const addr = document.getElementById("deposit-address-text").textContent.trim();
+      const fb = document.getElementById("wallet-feedback");
+      const btn = document.getElementById("btn-copy-addr");
+      if (!addr || addr.startsWith("Configurar")) {
+        fb.style.color = "#fca5a5";
+        fb.textContent = "Dirección BEP20 no configurada aún.";
+        return;
+      }
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(addr);
+          copied = true;
+        }
+      } catch {}
+      if (!copied) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = addr;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch {}
+      }
+      if (copied) {
+        btn.textContent = "¡Copiada!";
+        fb.style.color = "#86efac";
+        fb.textContent = "Dirección USDT BEP20 copiada al portapapeles.";
+        setTimeout(() => { btn.textContent = "Copiar"; }, 1800);
+      } else {
+        fb.style.color = "#fca5a5";
+        fb.textContent = "Mantén presionada la dirección para copiarla.";
+      }
+    };
 
     async function refreshState() {
       try {
