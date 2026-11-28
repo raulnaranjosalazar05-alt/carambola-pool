@@ -1428,8 +1428,8 @@ async function publishRoundResultToChannel(env, data) {
     data.winColor === "green" ? "🟢 Verde" : data.winColor === "red" ? "🔴 Rojo" : "🟣 Violeta";
   const sizeLabel = data.winSize === "big" ? "⬆️ Grande" : "⬇️ Pequeño";
 
-  const text =
-    `🎱 *Resultado Oficial — Ronda #${data.roundNumber}*\n\n` +
+    const text =
+    `🎱 *Resultado Oficial — Ronda \\#${data.roundNumber}*\n\n` +
     `🔢 *Número:* \`${data.winNum}\`\n` +
     `📏 *Tamaño:* ${escapeMarkdown(sizeLabel)}\n` +
     `🎨 *Color:* ${escapeMarkdown(colorLabel)}\n\n` +
