@@ -1,0 +1,29 @@
+name = "carambola-pool"
+main = "src/index.js"
+compatibility_date = "2026-11-28"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB_CORE"
+database_name = "carambola-core"
+database_id = "9de86d6b-9495-40a7-9df1-e4c1f0c0ead9"
+
+[[d1_databases]]
+binding = "DB_BETS"
+database_name = "carambola-bets"
+database_id = "094206b5-7a18-48d9-95f0-3c904ee98b1e"
+
+[[d1_databases]]
+binding = "DB_LEDGER"
+database_name = "carambola-ledger"
+database_id = "f7ed94c9-4ff6-4735-8f4c-de806175ea39"
+
+[[d1_databases]]
+binding = "DB_HISTORY"
+database_name = "carambola-history"
+database_id = "539cb3b8-c719-45bc-a9db-1d4dc92bb34a"
+
+[vars]
+BOT_USERNAME = "CarambolaPool_bot"
