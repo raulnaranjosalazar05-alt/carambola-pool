@@ -1,9 +1,16 @@
 name = "carambola-pool"
 main = "src/index.js"
 compatibility_date = "2026-11-28"
+workers_dev = true
+preview_urls = false
 
 [triggers]
 crons = ["* * * * *"]
+
+[vars]
+BOT_USERNAME = "CarambolaPool_bot"
+MINIAPP_URL = "https://carambola-pool.naransal05.workers.dev/app"
+RESULTS_CHANNEL = "@CarambolaPool_Oficial"
 
 [[d1_databases]]
 binding = "DB_CORE"
@@ -24,6 +31,3 @@ database_id = "f7ed94c9-4ff6-4735-8f4c-de806175ea39"
 binding = "DB_HISTORY"
 database_name = "carambola-history"
 database_id = "539cb3b8-c719-45bc-a9db-1d4dc92bb34a"
-
-[vars]
-BOT_USERNAME = "CarambolaPool_bot"
