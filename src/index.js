@@ -1432,10 +1432,22 @@ async function settleRound(round, env) {
     }
   }
 
-  const winNumberStr = pickLeastAmountOption("number", optionTotals.number);
+  const hasAnySizeBet = bets.some((b) => b.pool === "size");
+  const hasAnyColorBet = bets.some((b) => b.pool === "color");
+  const hasAnyNumberBet = bets.some((b) => b.pool === "number");
+
+  const winNumberStr = hasAnyNumberBet
+    ? pickLeastAmountOption("number", optionTotals.number)
+    : String(secureRandomInt(0, 9));
   const winNum = Number(winNumberStr);
-  const winSize = getSizeFromNumber(winNum);
-  const winColor = getColorFromNumber(winNum);
+
+  const winSize = hasAnySizeBet
+    ? pickLeastAmountOption("size", optionTotals.size)
+    : getSizeFromNumber(winNum);
+
+  const winColor = hasAnyColorBet
+    ? pickLeastAmountOption("color", optionTotals.color)
+    : getColorFromNumber(winNum);
 
   const winByPool = {
     size: winSize,
