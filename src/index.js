@@ -11,8 +11,8 @@ const MAX_WITHDRAW_AMOUNT = 50.0;
 const DAILY_WITHDRAW_LIMIT_24H = 150.0;
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 
-// Conteo de rondas desde cero (0, 1, 2...)
-const START_ROUND_NUMBER = 0;
+// Conteo de rondas desde cero (1, 2...)
+const START_ROUND_NUMBER = 1;
 
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
 const COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3";
@@ -67,9 +67,9 @@ export default {
 
       const poolTotals = await getRoundPoolTotals(env.DB_BETS, round.round_id);
 
-      const recent = await env.DB_HISTORY.prepare(
+            const recent = await env.DB_HISTORY.prepare(
         `SELECT round_number, winning_number, winning_size, winning_color, total_volume, settled_at
-         FROM round_history ORDER BY round_number DESC LIMIT 5`
+         FROM round_history ORDER BY round_number DESC LIMIT 10`
       ).all();
 
       let userState = null;
@@ -1845,13 +1845,21 @@ async function handleTelegramUpdate(update, env) {
   const miniAppUrl = env.MINIAPP_URL || "https://carambola-pool.naransal05.workers.dev/app";
   const resultsChannel = getChannelTarget(env);
   const inviteLink = `https://t.me/${botUsername}?start=${telegramId}`;
+  
+  try {
+    await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/deleteMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, message_id: msg.message_id }),
+    });
+  } catch {}
 
-  const welcomeText =
-    `🎱 <b>Bienvenido a Carambola Pool</b>, ${escapeHtml(firstName)}!\n\n` +
-    `• Rondas cada <b>3 min</b> con cierre <b>10s</b> antes.\n` +
-    `• Apuesta mínima: <b>0.10</b> en <b>Tamaño</b> (190%), <b>Color</b> (250% / Violeta 550%) y <b>Número 0–9</b> (750%).\n` +
-    `• Referidos de 2 niveles: <b>1.0%</b> (L1) y <b>0.5%</b> (L2).\n` +
-    `• Depósitos (mín. <b>1</b>) y retiros (mín. <b>5</b>, máx. <b>50</b>, 24h máx. <b>150</b>) automáticos en <b>${escapeHtml(WALLET_METHOD)}</b>.\n\n` +
+        const welcomeText =
+    `🎱 <b>Carambola Pool</b> · ¡Hola, ${escapeHtml(firstName)}!\n\n` +
+    `⏱ Rondas cada <b>3 min</b> (cierre <b>10s</b> antes).\n` +
+    `💵 Apuesta mínima: <b>0.10</b> en <b>Tamaño</b> (190%), <b>Color</b> (250% / Violeta 500%) y <b>Número 0–9</b> (750%).\n` +
+    `👥 Referidos (2 niveles): <b>1.0%</b> (L1) y <b>0.5%</b> (L2).\n` +
+    `💳 Depósitos (mín. <b>1</b>) y retiros (mín. <b>5</b>, máx. <b>50</b>, 24h máx. <b>150</b>) automáticos en <b>${escapeHtml(WALLET_METHOD)}</b>.\n\n` +
     `📢 Resultados en vivo: ${escapeHtml(resultsChannel)}\n` +
     `🔗 Tu enlace de referido:\n<code>${escapeHtml(inviteLink)}</code>`;
 
