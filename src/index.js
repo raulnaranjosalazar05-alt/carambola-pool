@@ -2481,7 +2481,6 @@ function renderMiniAppHtml(env) {
         setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
-
     renderOptions();
     refreshState();
     setInterval(updateClock, 1000);
