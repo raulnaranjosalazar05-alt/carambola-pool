@@ -1752,8 +1752,8 @@ async function publishRoundResultToChannel(env, data) {
     `©️ <b>Resultado Oficial — Ronda #${data.roundNumber}</b>\n\n` +
     `#️⃣ <b>Número:</b> <code>${data.winNum}</code>\n` +
     `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
-    `🟢🔴🟣 <b>Color:</b> ${escapeHtml(colorLabel)}\n\n` +
-    
+    `🟢🔴🟣 <b>Color:</b> ${escapeHtml(colorLabel)}`;
+
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
     await notifyAdmins(env.BOT_TOKEN, {
