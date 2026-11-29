@@ -299,7 +299,7 @@ async function maybeSweepDailyHouseProfit(env) {
         `⛽ <b>Aviso de Gas (BNB)</b>\n\n` +
         `La wallet caliente tiene <b>${bnbBal.toFixed(6)} BNB</b> (por debajo del margen de <b>${MIN_BNB_GAS_BUFFER} BNB</b>).\n` +
         `Ganancia pendiente de envío: <b>${summary.availableProfit.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>.\n` +
-        `Recarga un poco de BNB para completar el envío diario a <code>${escapeHtml(coldDest)}</code>.`,
+        `Recarga BNB para completar el envío diario a <code>${escapeHtml(coldDest)}</code>.`,
       parse_mode: "HTML",
     });
     return;
@@ -1372,7 +1372,7 @@ function getColorFromNumber(num) {
 
 function getNetMultiplier(pool, selection) {
   if (pool === "size") return 1.9;
-  if (pool === "color") return selection === "violet" ? 5.5 : 2.5;
+  if (pool === "color") return selection === "violet" ? 5.0 : 2.5;
   if (pool === "number") return 7.5;
   return 1.0;
 }
@@ -1960,6 +1960,8 @@ function renderMiniAppHtml(env) {
     .bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; background: #0e1524; border-top: 1px solid #263554; display: grid; grid-template-columns: repeat(4, 1fr); padding: 6px 8px; z-index: 50; }
     .nav-btn { background: transparent; border: none; color: #94a3b8; font-size: 11px; font-weight: 600; padding: 6px 4px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; }
     .nav-btn.active { background: #172540; color: #93c5fd; }
+    .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
+    .channel-link:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -1982,15 +1984,15 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="options-container" class="grid-opts"></div>
-    <p class="disclaimer">* Retorno neto de referencia sobre tu apuesta si aciertas (sujeto a cobertura de la ronda al cierre).</p>
+    <p class="disclaimer">* Retorno neto de referencia sobre tu apuesta si aciertas.</p>
 
     <p>Monto de apuesta (mín. 0.10):</p>
     <input id="bet-amount" type="text" inputmode="decimal" value="0.10" style="margin-bottom:4px;" />
     <div class="amounts">
       <button type="button" class="opt amt-btn" data-amt="0.10">0.10</button>
+      <button type="button" class="opt amt-btn" data-amt="0.50">0.50</button>
       <button type="button" class="opt amt-btn" data-amt="1">1</button>
       <button type="button" class="opt amt-btn" data-amt="5">5</button>
-      <button type="button" class="opt amt-btn" data-amt="10">10</button>
     </div>
 
     <button id="btn-place-bet" type="button" class="btn-bet">Confirmar Apuesta</button>
@@ -2013,7 +2015,7 @@ function renderMiniAppHtml(env) {
         <span id="deposit-address-text" class="wallet-addr">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
-      <input id="dep-ref" type="text" placeholder="Hash de transacción 0x... (USDT BEP20)" />
+      <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
       <button id="btn-deposit" type="button" class="btn-sec">Acreditar Depósito Automático</button>
     </div>
 
@@ -2022,7 +2024,7 @@ function renderMiniAppHtml(env) {
       <p id="limit-24h-info">Disponible en 24h: 150.00 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5.00 a 50.00)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
-      <button id="btn-withdraw" type="button" class="btn-sec">Enviar Retiro Automático</button>
+      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar Retiro Automático</button>
     </div>
 
     <div id="wallet-feedback" class="status-msg"></div>
@@ -2046,12 +2048,15 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div id="sec-results" class="card" style="display:none;">
-    <h2>Últimos resultados (${channel})</h2>
+        <div class="row" style="margin-bottom:10px;">
+      <h2 style="margin:0;">Últimos resultados</h2>
+      <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">📢 Ir al canal</a>
+    </div>
     <div id="recent-list">Cargando...</div>
     <div class="info-box" style="margin-top:12px;">
       <strong>Retornos netos de referencia:</strong><br/>
       • <b>Tamaño (Pequeño 0–4 / Grande 5–9):</b> 190%<br/>
-      • <b>Color (Verde / Rojo):</b> 250% · <b>Violeta (0 y 5):</b> 550%<br/>
+      • <b>Color (Verde / Rojo):</b> 250% · <b>Violeta (0 y 5):</b> 500%<br/>
       • <b>Número (0–9):</b> 750%
     </div>
   </div>
@@ -2063,7 +2068,7 @@ function renderMiniAppHtml(env) {
     <button type="button" class="nav-btn" data-sec="sec-results">📊<span>Resultados</span></button>
   </nav>
 
-  <script>
+      <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     const BOT_USER = "${botUsername}";
@@ -2078,6 +2083,62 @@ function renderMiniAppHtml(env) {
       document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=" + u.id;
     }
 
+    const RAW_CHANNEL = ${JSON.stringify(String(channel))};
+    const channelLinkEl = document.getElementById("channel-link");
+    if (channelLinkEl) {
+      const cleanHandle = String(RAW_CHANNEL || "").trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//i, "");
+      if (cleanHandle && !/^-?\d+$/.test(cleanHandle)) {
+        channelLinkEl.href = "https://t.me/" + cleanHandle;
+        channelLinkEl.textContent = "📢 @" + cleanHandle;
+      } else {
+        channelLinkEl.style.display = "none";
+      }
+    }
+
+    let betFeedbackTimer = null;
+    let walletFeedbackTimer = null;
+    let refFeedbackTimer = null;
+
+    function setTimedText(elId, timerRefName, msg, color = "#cbd5e1", autoClearMs = 0) {
+      const fb = document.getElementById(elId);
+      if (!fb) return;
+      if (timerRefName === "bet" && betFeedbackTimer) {
+        clearTimeout(betFeedbackTimer);
+        betFeedbackTimer = null;
+      } else if (timerRefName === "wallet" && walletFeedbackTimer) {
+        clearTimeout(walletFeedbackTimer);
+        walletFeedbackTimer = null;
+      } else if (timerRefName === "ref" && refFeedbackTimer) {
+        clearTimeout(refFeedbackTimer);
+        refFeedbackTimer = null;
+      }
+      fb.style.color = color;
+      fb.textContent = msg;
+      if (autoClearMs > 0) {
+        const t = setTimeout(() => {
+          fb.textContent = "";
+          if (timerRefName === "bet") betFeedbackTimer = null;
+          else if (timerRefName === "wallet") walletFeedbackTimer = null;
+          else if (timerRefName === "ref") refFeedbackTimer = null;
+        }, autoClearMs);
+        if (timerRefName === "bet") betFeedbackTimer = t;
+        else if (timerRefName === "wallet") walletFeedbackTimer = t;
+        else if (timerRefName === "ref") refFeedbackTimer = t;
+      }
+    }
+
+    function setBetFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+      setTimedText("bet-feedback", "bet", msg, color, autoClearMs);
+    }
+
+    function setWalletFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+      setTimedText("wallet-feedback", "wallet", msg, color, autoClearMs);
+    }
+
+    function setRefFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+      setTimedText("ref-feedback", "ref", msg, color, autoClearMs);
+    }
+
     document.querySelectorAll(".nav-btn[data-sec]").forEach(btn => {
       btn.onclick = () => {
         document.querySelectorAll(".nav-btn[data-sec]").forEach(b => b.classList.remove("active"));
@@ -2086,6 +2147,9 @@ function renderMiniAppHtml(env) {
         for (const id of ["sec-play", "sec-wallet", "sec-refs", "sec-results"]) {
           document.getElementById(id).style.display = id === target ? "block" : "none";
         }
+        setBetFeedback("", "#cbd5e1", 0);
+        setWalletFeedback("", "#cbd5e1", 0);
+        setRefFeedback("", "#cbd5e1", 0);
       };
     });
 
@@ -2107,7 +2171,7 @@ function renderMiniAppHtml(env) {
       color: [
         { val: "green", label: "🟢 Verde", fixedPct: "250%" },
         { val: "red", label: "🔴 Rojo", fixedPct: "250%" },
-        { val: "violet", label: "🟣 Violeta", fixedPct: "550%" }
+        { val: "violet", label: "🟣 Violeta", fixedPct: "500%" }
       ],
       number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({
         val: n,
@@ -2156,6 +2220,7 @@ function renderMiniAppHtml(env) {
         btn.onclick = () => {
           currentSelection = opt.val;
           renderOptions();
+          setBetFeedback("", "#cbd5e1", 0);
         };
         box.appendChild(btn);
       }
@@ -2167,6 +2232,7 @@ function renderMiniAppHtml(env) {
         tab.classList.add("active");
         currentPool = tab.dataset.pool;
         renderOptions();
+        setBetFeedback("", "#cbd5e1", 0);
       };
     });
 
@@ -2175,6 +2241,7 @@ function renderMiniAppHtml(env) {
       document.getElementById("wtab-wdr").classList.remove("active");
       document.getElementById("form-deposit").style.display = "block";
       document.getElementById("form-withdraw").style.display = "none";
+      setWalletFeedback("", "#cbd5e1", 0);
     };
 
     document.getElementById("wtab-wdr").onclick = () => {
@@ -2182,15 +2249,30 @@ function renderMiniAppHtml(env) {
       document.getElementById("wtab-dep").classList.remove("active");
       document.getElementById("form-withdraw").style.display = "block";
       document.getElementById("form-deposit").style.display = "none";
+      setWalletFeedback("", "#cbd5e1", 0);
     };
 
     document.querySelectorAll(".amt-btn").forEach(b => {
       b.onclick = () => {
         document.getElementById("bet-amount").value = b.dataset.amt;
+        setBetFeedback("", "#cbd5e1", 0);
       };
     });
 
-    async function copyTextWithFeedback(text, btnEl, fbEl, okMsg) {
+    document.getElementById("bet-amount").addEventListener("input", () => {
+      setBetFeedback("", "#cbd5e1", 0);
+    });
+
+    ["dep-ref", "wdr-amount", "wdr-dest"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener("input", () => {
+          setWalletFeedback("", "#cbd5e1", 0);
+        });
+      }
+    });
+
+    async function copyTextWithFeedback(text, btnEl, onFeedback, okMsg) {
       let copied = false;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2214,12 +2296,10 @@ function renderMiniAppHtml(env) {
       if (copied) {
         const prev = btnEl.textContent;
         btnEl.textContent = "¡Copiado!";
-        fbEl.style.color = "#86efac";
-        fbEl.textContent = okMsg;
+        onFeedback(okMsg, "#86efac", 3500);
         setTimeout(() => { btnEl.textContent = prev; }, 1800);
       } else {
-        fbEl.style.color = "#fca5a5";
-        fbEl.textContent = "Mantén presionado el texto para copiarlo.";
+        onFeedback("Mantén presionado el texto para copiarlo.", "#fca5a5", 4000);
       }
     }
 
@@ -2228,7 +2308,7 @@ function renderMiniAppHtml(env) {
       copyTextWithFeedback(
         addr,
         document.getElementById("btn-copy-addr"),
-        document.getElementById("wallet-feedback"),
+        setWalletFeedback,
         "Dirección USDT BEP20 copiada al portapapeles."
       );
     };
@@ -2238,7 +2318,7 @@ function renderMiniAppHtml(env) {
       copyTextWithFeedback(
         link,
         document.getElementById("btn-copy-ref"),
-        document.getElementById("ref-feedback"),
+        setRefFeedback,
         "Enlace de referido copiado al portapapeles."
       );
     };
@@ -2321,9 +2401,8 @@ function renderMiniAppHtml(env) {
     }
 
     document.getElementById("btn-place-bet").onclick = async () => {
-      const fb = document.getElementById("bet-feedback");
       const amount = parseNum(document.getElementById("bet-amount").value);
-      fb.textContent = "Enviando apuesta...";
+      setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
       try {
         const res = await fetch("/api/bet", {
           method: "POST",
@@ -2332,24 +2411,24 @@ function renderMiniAppHtml(env) {
         });
         const data = await res.json();
         if (!data.ok) {
-          fb.style.color = "#fca5a5";
-          fb.textContent = data.error || "No se pudo apostar";
+          setBetFeedback(data.error || "No se pudo apostar", "#fca5a5", 4500);
           return;
         }
         document.getElementById("balance-view").textContent = "Saldo: " + Number(data.balance).toFixed(2);
-        fb.style.color = "#86efac";
-        fb.textContent = "Apuesta registrada: " + data.pool + " → " + data.selection + " (" + Number(data.amount).toFixed(2) + ")";
+        setBetFeedback(
+          "Apuesta registrada: " + data.pool + " → " + data.selection + " (" + Number(data.amount).toFixed(2) + ")",
+          "#86efac",
+          3500
+        );
         await refreshState();
       } catch {
-        fb.style.color = "#fca5a5";
-        fb.textContent = "Error de red";
+        setBetFeedback("Error de red", "#fca5a5", 4500);
       }
     };
 
     document.getElementById("btn-deposit").onclick = async () => {
-      const fb = document.getElementById("wallet-feedback");
       const tx_reference = document.getElementById("dep-ref").value.trim();
-      fb.textContent = "Verificando transacción BEP20 en BSC...";
+      setWalletFeedback("Verificando transacción BEP20 en BSC...", "#cbd5e1", 0);
       try {
         const res = await fetch("/api/wallet/deposit", {
           method: "POST",
@@ -2358,26 +2437,26 @@ function renderMiniAppHtml(env) {
         });
         const data = await res.json();
         if (!data.ok) {
-          fb.style.color = "#fca5a5";
-          fb.textContent = data.error || "Error al verificar depósito";
+          setWalletFeedback(data.error || "Error al verificar depósito", "#fca5a5", 5500);
           return;
         }
         document.getElementById("balance-view").textContent = "Saldo: " + Number(data.balance).toFixed(2);
-        fb.style.color = "#86efac";
-        fb.textContent = "Acreditado +" + Number(data.amount).toFixed(2) + " USDT BEP20 (TX: " + data.tx_hash + ")";
+        setWalletFeedback(
+          "Acreditado +" + Number(data.amount).toFixed(2) + " USDT BEP20 (TX: " + data.tx_hash + ")",
+          "#86efac",
+          4500
+        );
         document.getElementById("dep-ref").value = "";
         await refreshState();
       } catch {
-        fb.style.color = "#fca5a5";
-        fb.textContent = "Error de red";
+        setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
 
     document.getElementById("btn-withdraw").onclick = async () => {
-      const fb = document.getElementById("wallet-feedback");
       const amount = parseNum(document.getElementById("wdr-amount").value);
       const destination = document.getElementById("wdr-dest").value.trim();
-      fb.textContent = "Enviando transferencia USDT BEP20...";
+      setWalletFeedback("Enviando transferencia USDT BEP20...", "#cbd5e1", 0);
       try {
         const res = await fetch("/api/wallet/withdraw", {
           method: "POST",
@@ -2386,19 +2465,20 @@ function renderMiniAppHtml(env) {
         });
         const data = await res.json();
         if (!data.ok) {
-          fb.style.color = "#fca5a5";
-          fb.textContent = data.error || "Error al retirar";
+          setWalletFeedback(data.error || "Error al retirar", "#fca5a5", 5500);
           return;
         }
         document.getElementById("balance-view").textContent = "Saldo: " + Number(data.balance).toFixed(2);
-        fb.style.color = "#86efac";
-        fb.textContent = "Retiro enviado -" + Number(data.amount).toFixed(2) + " USDT BEP20 (TX: " + data.tx_hash + ")";
+        setWalletFeedback(
+          "Retiro enviado -" + Number(data.amount).toFixed(2) + " USDT BEP20 (TX: " + data.tx_hash + ")",
+          "#86efac",
+          4500
+        );
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
         await refreshState();
       } catch {
-        fb.style.color = "#fca5a5";
-        fb.textContent = "Error de red";
+        setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
 
@@ -2407,6 +2487,3 @@ function renderMiniAppHtml(env) {
     setInterval(updateClock, 1000);
     setInterval(refreshState, 8000);
   </script>
-</body>
-</html>`;
-}
