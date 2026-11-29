@@ -2486,4 +2486,7 @@ function renderMiniAppHtml(env) {
     refreshState();
     setInterval(updateClock, 1000);
     setInterval(refreshState, 8000);
-  </script>
+    </script>
+</body>
+</html>`;
+}
