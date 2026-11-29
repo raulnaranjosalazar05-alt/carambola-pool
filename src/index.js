@@ -2048,7 +2048,7 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div id="sec-results" class="card" style="display:none;">
-        <div class="row" style="margin-bottom:10px;">
+    <div class="row" style="margin-bottom:10px;">
       <h2 style="margin:0;">Últimos resultados</h2>
       <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">📢 Ir al canal</a>
     </div>
@@ -2068,7 +2068,7 @@ function renderMiniAppHtml(env) {
     <button type="button" class="nav-btn" data-sec="sec-results">📊<span>Resultados</span></button>
   </nav>
 
-      <script>
+  <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     const BOT_USER = "${botUsername}";
@@ -2086,8 +2086,11 @@ function renderMiniAppHtml(env) {
     const RAW_CHANNEL = "@CarambolaPool_Oficial";
     const channelLinkEl = document.getElementById("channel-link");
     if (channelLinkEl) {
-      const cleanHandle = String(RAW_CHANNEL || "").trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//i, "");
-      if (cleanHandle && !/^-?\d+$/.test(cleanHandle)) {
+      let cleanHandle = String(RAW_CHANNEL || "").trim();
+      if (cleanHandle.indexOf("@") === 0) cleanHandle = cleanHandle.slice(1);
+      if (cleanHandle.indexOf("https://t.me/") === 0) cleanHandle = cleanHandle.slice(13);
+      if (cleanHandle.indexOf("http://t.me/") === 0) cleanHandle = cleanHandle.slice(12);
+      if (cleanHandle && isNaN(Number(cleanHandle))) {
         channelLinkEl.href = "https://t.me/" + cleanHandle;
         channelLinkEl.textContent = "📢 @" + cleanHandle;
       } else {
@@ -2099,7 +2102,7 @@ function renderMiniAppHtml(env) {
     let walletFeedbackTimer = null;
     let refFeedbackTimer = null;
 
-    function setTimedText(elId, timerRefName, msg, color = "#cbd5e1", autoClearMs = 0) {
+    function setTimedText(elId, timerRefName, msg, color, autoClearMs) {
       const fb = document.getElementById(elId);
       if (!fb) return;
       if (timerRefName === "bet" && betFeedbackTimer) {
@@ -2112,10 +2115,10 @@ function renderMiniAppHtml(env) {
         clearTimeout(refFeedbackTimer);
         refFeedbackTimer = null;
       }
-      fb.style.color = color;
+      fb.style.color = color || "#cbd5e1";
       fb.textContent = msg;
-      if (autoClearMs > 0) {
-        const t = setTimeout(() => {
+      if (autoClearMs && autoClearMs > 0) {
+        const t = setTimeout(function () {
           fb.textContent = "";
           if (timerRefName === "bet") betFeedbackTimer = null;
           else if (timerRefName === "wallet") walletFeedbackTimer = null;
@@ -2127,26 +2130,26 @@ function renderMiniAppHtml(env) {
       }
     }
 
-    function setBetFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+    function setBetFeedback(msg, color, autoClearMs) {
       setTimedText("bet-feedback", "bet", msg, color, autoClearMs);
     }
 
-    function setWalletFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+    function setWalletFeedback(msg, color, autoClearMs) {
       setTimedText("wallet-feedback", "wallet", msg, color, autoClearMs);
     }
 
-    function setRefFeedback(msg, color = "#cbd5e1", autoClearMs = 0) {
+    function setRefFeedback(msg, color, autoClearMs) {
       setTimedText("ref-feedback", "ref", msg, color, autoClearMs);
     }
 
-    document.querySelectorAll(".nav-btn[data-sec]").forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll(".nav-btn[data-sec]").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".nav-btn[data-sec]").forEach(function (btn) {
+      btn.onclick = function () {
+        document.querySelectorAll(".nav-btn[data-sec]").forEach(function (b) { b.classList.remove("active"); });
         btn.classList.add("active");
         const target = btn.dataset.sec;
-        for (const id of ["sec-play", "sec-wallet", "sec-refs", "sec-results"]) {
+        ["sec-play", "sec-wallet", "sec-refs", "sec-results"].forEach(function (id) {
           document.getElementById(id).style.display = id === target ? "block" : "none";
-        }
+        });
         setBetFeedback("", "#cbd5e1", 0);
         setWalletFeedback("", "#cbd5e1", 0);
         setRefFeedback("", "#cbd5e1", 0);
@@ -2173,11 +2176,9 @@ function renderMiniAppHtml(env) {
         { val: "red", label: "🔴 Rojo", fixedPct: "250%" },
         { val: "violet", label: "🟣 Violeta", fixedPct: "500%" }
       ],
-      number: ["0","1","2","3","4","5","6","7","8","9"].map(n => ({
-        val: n,
-        label: n,
-        fixedPct: "750%"
-      }))
+      number: ["0","1","2","3","4","5","6","7","8","9"].map(function (n) {
+        return { val: n, label: n, fixedPct: "750%" };
+      })
     };
 
     function formatSizeEs(s) {
@@ -2206,29 +2207,29 @@ function renderMiniAppHtml(env) {
         box.className = "grid-opts";
       }
       const list = POOL_OPTIONS[currentPool];
-      if (!list.some(o => o.val === currentSelection)) {
+      if (!list.some(function (o) { return o.val === currentSelection; })) {
         currentSelection = list[0].val;
       }
       box.innerHTML = "";
-      for (const opt of list) {
+      list.forEach(function (opt) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "opt" + (opt.val === currentSelection ? " selected" : "");
         btn.innerHTML =
           "<div>" + opt.label + "</div>" +
           '<div style="font-size:11px;opacity:0.85;margin-top:3px;">' + opt.fixedPct + "</div>";
-        btn.onclick = () => {
+        btn.onclick = function () {
           currentSelection = opt.val;
           renderOptions();
           setBetFeedback("", "#cbd5e1", 0);
         };
         box.appendChild(btn);
-      }
+      });
     }
 
-    document.querySelectorAll(".tab[data-pool]").forEach(tab => {
-      tab.onclick = () => {
-        document.querySelectorAll(".tab[data-pool]").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".tab[data-pool]").forEach(function (tab) {
+      tab.onclick = function () {
+        document.querySelectorAll(".tab[data-pool]").forEach(function (t) { t.classList.remove("active"); });
         tab.classList.add("active");
         currentPool = tab.dataset.pool;
         renderOptions();
@@ -2236,7 +2237,7 @@ function renderMiniAppHtml(env) {
       };
     });
 
-    document.getElementById("wtab-dep").onclick = () => {
+    document.getElementById("wtab-dep").onclick = function () {
       document.getElementById("wtab-dep").classList.add("active");
       document.getElementById("wtab-wdr").classList.remove("active");
       document.getElementById("form-deposit").style.display = "block";
@@ -2244,7 +2245,7 @@ function renderMiniAppHtml(env) {
       setWalletFeedback("", "#cbd5e1", 0);
     };
 
-    document.getElementById("wtab-wdr").onclick = () => {
+    document.getElementById("wtab-wdr").onclick = function () {
       document.getElementById("wtab-wdr").classList.add("active");
       document.getElementById("wtab-dep").classList.remove("active");
       document.getElementById("form-withdraw").style.display = "block";
@@ -2252,21 +2253,21 @@ function renderMiniAppHtml(env) {
       setWalletFeedback("", "#cbd5e1", 0);
     };
 
-    document.querySelectorAll(".amt-btn").forEach(b => {
-      b.onclick = () => {
+    document.querySelectorAll(".amt-btn").forEach(function (b) {
+      b.onclick = function () {
         document.getElementById("bet-amount").value = b.dataset.amt;
         setBetFeedback("", "#cbd5e1", 0);
       };
     });
 
-    document.getElementById("bet-amount").addEventListener("input", () => {
+    document.getElementById("bet-amount").addEventListener("input", function () {
       setBetFeedback("", "#cbd5e1", 0);
     });
 
-    ["dep-ref", "wdr-amount", "wdr-dest"].forEach(id => {
+    ["dep-ref", "wdr-amount", "wdr-dest"].forEach(function (id) {
       const el = document.getElementById(id);
       if (el) {
-        el.addEventListener("input", () => {
+        el.addEventListener("input", function () {
           setWalletFeedback("", "#cbd5e1", 0);
         });
       }
@@ -2279,7 +2280,7 @@ function renderMiniAppHtml(env) {
           await navigator.clipboard.writeText(text);
           copied = true;
         }
-      } catch {}
+      } catch (e) {}
       if (!copied) {
         try {
           const ta = document.createElement("textarea");
@@ -2291,19 +2292,19 @@ function renderMiniAppHtml(env) {
           ta.select();
           copied = document.execCommand("copy");
           document.body.removeChild(ta);
-        } catch {}
+        } catch (e) {}
       }
       if (copied) {
         const prev = btnEl.textContent;
         btnEl.textContent = "¡Copiado!";
         onFeedback(okMsg, "#86efac", 3500);
-        setTimeout(() => { btnEl.textContent = prev; }, 1800);
+        setTimeout(function () { btnEl.textContent = prev; }, 1800);
       } else {
         onFeedback("Mantén presionado el texto para copiarlo.", "#fca5a5", 4000);
       }
     }
 
-    document.getElementById("btn-copy-addr").onclick = () => {
+    document.getElementById("btn-copy-addr").onclick = function () {
       const addr = document.getElementById("deposit-address-text").textContent.trim();
       copyTextWithFeedback(
         addr,
@@ -2313,7 +2314,7 @@ function renderMiniAppHtml(env) {
       );
     };
 
-    document.getElementById("btn-copy-ref").onclick = () => {
+    document.getElementById("btn-copy-ref").onclick = function () {
       const link = document.getElementById("ref-link-text").textContent.trim();
       copyTextWithFeedback(
         link,
@@ -2326,7 +2327,7 @@ function renderMiniAppHtml(env) {
     async function refreshState() {
       try {
         const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
-        const res = await fetch("/api/state", { headers });
+        const res = await fetch("/api/state", { headers: headers });
         const data = await res.json();
         if (!data.ok) return;
 
@@ -2348,19 +2349,19 @@ function renderMiniAppHtml(env) {
           if (!data.user.round_bets || data.user.round_bets.length === 0) {
             betsBox.textContent = "Ninguna aún";
           } else {
-            betsBox.innerHTML = data.user.round_bets.map(b =>
-              '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>"
-            ).join(" ");
+            betsBox.innerHTML = data.user.round_bets.map(function (b) {
+              return '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>";
+            }).join(" ");
           }
 
           const whBox = document.getElementById("wallet-history");
           const items = [];
-          for (const d of (data.user.deposits || [])) {
+          (data.user.deposits || []).forEach(function (d) {
             items.push('<span class="pill">Dep +' + Number(d.amount).toFixed(2) + " USDT BEP20 [" + d.status + "]</span>");
-          }
-          for (const w of (data.user.withdrawals || [])) {
+          });
+          (data.user.withdrawals || []).forEach(function (w) {
             items.push('<span class="pill">Ret -' + Number(w.amount).toFixed(2) + " USDT BEP20 [" + w.status + "]</span>");
-          }
+          });
           whBox.innerHTML = items.join(" ");
         }
 
@@ -2368,14 +2369,14 @@ function renderMiniAppHtml(env) {
         if (!data.recent || data.recent.length === 0) {
           recBox.textContent = "Aún no hay rondas cerradas desde el reinicio.";
         } else {
-          recBox.innerHTML = data.recent.map(r =>
-            '<span class="pill"><span class="dot ' + colorDotClass(r.winning_color) + '"></span>#' +
-            r.round_number + " → <strong>" + r.winning_number + "</strong> (" +
-            formatSizeEs(r.winning_size) + " · " + formatColorEs(r.winning_color) + ")</span>"
-          ).join(" ");
+          recBox.innerHTML = data.recent.map(function (r) {
+            return '<span class="pill"><span class="dot ' + colorDotClass(r.winning_color) + '"></span>#' +
+              r.round_number + " → <strong>" + r.winning_number + "</strong> (" +
+              formatSizeEs(r.winning_size) + " · " + formatColorEs(r.winning_color) + ")</span>";
+          }).join(" ");
         }
         updateClock();
-      } catch {}
+      } catch (e) {}
     }
 
     function updateClock() {
@@ -2400,14 +2401,14 @@ function renderMiniAppHtml(env) {
       }
     }
 
-    document.getElementById("btn-place-bet").onclick = async () => {
+    document.getElementById("btn-place-bet").onclick = async function () {
       const amount = parseNum(document.getElementById("bet-amount").value);
       setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
       try {
         const res = await fetch("/api/bet", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ initData, pool: currentPool, selection: currentSelection, amount })
+          body: JSON.stringify({ initData: initData, pool: currentPool, selection: currentSelection, amount: amount })
         });
         const data = await res.json();
         if (!data.ok) {
@@ -2421,19 +2422,19 @@ function renderMiniAppHtml(env) {
           3500
         );
         await refreshState();
-      } catch {
+      } catch (e) {
         setBetFeedback("Error de red", "#fca5a5", 4500);
       }
     };
 
-    document.getElementById("btn-deposit").onclick = async () => {
+    document.getElementById("btn-deposit").onclick = async function () {
       const tx_reference = document.getElementById("dep-ref").value.trim();
       setWalletFeedback("Verificando transacción BEP20 en BSC...", "#cbd5e1", 0);
       try {
         const res = await fetch("/api/wallet/deposit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ initData, tx_reference })
+          body: JSON.stringify({ initData: initData, tx_reference: tx_reference })
         });
         const data = await res.json();
         if (!data.ok) {
@@ -2448,12 +2449,12 @@ function renderMiniAppHtml(env) {
         );
         document.getElementById("dep-ref").value = "";
         await refreshState();
-      } catch {
+      } catch (e) {
         setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
 
-    document.getElementById("btn-withdraw").onclick = async () => {
+    document.getElementById("btn-withdraw").onclick = async function () {
       const amount = parseNum(document.getElementById("wdr-amount").value);
       const destination = document.getElementById("wdr-dest").value.trim();
       setWalletFeedback("Enviando transferencia USDT BEP20...", "#cbd5e1", 0);
@@ -2461,7 +2462,7 @@ function renderMiniAppHtml(env) {
         const res = await fetch("/api/wallet/withdraw", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ initData, amount, destination })
+          body: JSON.stringify({ initData: initData, amount: amount, destination: destination })
         });
         const data = await res.json();
         if (!data.ok) {
@@ -2477,15 +2478,16 @@ function renderMiniAppHtml(env) {
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
         await refreshState();
-      } catch {
+      } catch (e) {
         setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
+
     renderOptions();
     refreshState();
     setInterval(updateClock, 1000);
     setInterval(refreshState, 8000);
-    </script>
+  </script>
 </body>
 </html>`;
 }
