@@ -2083,7 +2083,7 @@ function renderMiniAppHtml(env) {
       document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=" + u.id;
     }
 
-    const RAW_CHANNEL = ${JSON.stringify(String(channel))};
+    const RAW_CHANNEL = "@CarambolaPool_Oficial";
     const channelLinkEl = document.getElementById("channel-link");
     if (channelLinkEl) {
       const cleanHandle = String(RAW_CHANNEL || "").trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//i, "");
