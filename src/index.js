@@ -330,8 +330,8 @@ async function maybeSweepDailyHouseProfit(env) {
     const updated = await getHouseProfitSummary(env);
     await notifyAdmins(env.BOT_TOKEN, {
       text:
-        `🏦 <b>Envío Diario a Wallet Fría Completado</b>\n\n` +
-        `💸 Enviado: <b>${amountToSend.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+        `💰 <b>Envío Diario a Wallet Fría Completado</b>\n\n` +
+        `💵 Enviado: <b>${amountToSend.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>\n` +
         `🧊 Wallet fría: <code>${escapeHtml(coldDest)}</code>\n` +
         `🔗 TX: <code>${escapeHtml(txHash)}</code>\n` +
         `⛽ BNB en caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) : "N/D"} BNB</b>\n` +
@@ -365,10 +365,10 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     await sendTelegramMessage(env.BOT_TOKEN, {
       chat_id: chatId,
       text: [
-        "🏦 <b>Panel de Ganancia — Carambola Pool</b>",
+        "💰 <b>Panel de Ganancia — Carambola Pool</b>",
         "",
         `📈 Ganancia generada: <b>${s.totalEarned.toFixed(2)}</b>`,
-        `💸 Ya retirado / enviado: <b>${s.totalWithdrawn.toFixed(2)}</b>`,
+        `💵 Ya retirado / enviado: <b>${s.totalWithdrawn.toFixed(2)}</b>`,
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
         `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "No configurado"}</b>`,
@@ -423,8 +423,8 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
       text: [
         "✅ <b>Retiro de ganancia registrado en BD</b>",
         "",
-        `💸 Registrado: <b>${amount.toFixed(2)}</b>`,
-        `🏦 Destino: <code>${escapeHtml(destination)}</code>`,
+        `💵 Registrado: <b>${amount.toFixed(2)}</b>`,
+        `💰 Destino: <code>${escapeHtml(destination)}</code>`,
         `📊 Total retirado acumulado: <b>${updated.totalWithdrawn.toFixed(2)}</b>`,
         `✅ Ganancia restante disponible: <b>${updated.availableProfit.toFixed(2)}</b>`,
       ].join("\n"),
@@ -1746,15 +1746,14 @@ async function publishRoundResultToChannel(env, data) {
   const channel = getChannelTarget(env);
   const colorLabel =
     data.winColor === "green" ? "🟢 Verde" : data.winColor === "red" ? "🔴 Rojo" : "🟣 Violeta";
-  const sizeLabel = data.winSize === "big" ? "⬆️ Grande" : "⬇️ Pequeño";
+  const sizeLabel = data.winSize === "big" ? "🔼 Grande" : "🔽 Pequeño";
 
   const text =
-    `🎱 <b>Resultado Oficial — Ronda #${data.roundNumber}</b>\n\n` +
-    `🔢 <b>Número:</b> <code>${data.winNum}</code>\n` +
-    `📏 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
-    `🎨 <b>Color:</b> ${escapeHtml(colorLabel)}\n\n` +
-    `💰 <b>Volumen:</b> <code>${data.totalVolume.toFixed(2)}</code> | 🏆 <b>Premios:</b> <code>${data.totalPayout.toFixed(2)}</code>`;
-
+    `©️ <b>Resultado Oficial — Ronda #${data.roundNumber}</b>\n\n` +
+    `#️⃣ <b>Número:</b> <code>${data.winNum}</code>\n` +
+    `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
+    `🟢🔴🟣 <b>Color:</b> ${escapeHtml(colorLabel)}\n\n` +
+    
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
     await notifyAdmins(env.BOT_TOKEN, {
@@ -1855,7 +1854,7 @@ async function handleTelegramUpdate(update, env) {
   } catch {}
 
         const welcomeText =
-    `🎱 <b>Carambola Pool</b> · ¡Hola, ${escapeHtml(firstName)}!\n\n` +
+    `©️ <b>Carambola Pool</b> · ¡Hola, ${escapeHtml(firstName)}!\n\n` +
     `⏱ Rondas cada <b>3 min</b> (cierre <b>10s</b> antes).\n` +
     `💵 Apuesta mínima: <b>0.10</b> en <b>Tamaño</b> (190%), <b>Color</b> (250% / Violeta 500%) y <b>Número 0–9</b> (750%).\n` +
     `👥 Referidos (2 niveles): <b>1.0%</b> (L1) y <b>0.5%</b> (L2).\n` +
@@ -1869,7 +1868,7 @@ async function handleTelegramUpdate(update, env) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🎱 Abrir Carambola Pool", web_app: { url: miniAppUrl } }],
+        [{ text: "©️ Abrir Carambola Pool", web_app: { url: miniAppUrl } }],
         [{ text: "📢 Canal Oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
       ],
     },
@@ -1998,7 +1997,7 @@ function renderMiniAppHtml(env) {
       <span id="status-badge" class="badge">● Conectado</span>
       <span id="balance-view" class="balance-chip">Saldo: --</span>
     </div>
-    <h1 style="margin-top:10px;">🎱 Carambola Pool</h1>
+    <h1 style="margin-top:10px;">©️ Carambola Pool</h1>
     <p id="round-info">Cargando ronda (3 min · bloqueo 10s)...</p>
     <p id="tg-user">Sesión: cargando...</p>
   </div>
@@ -2090,7 +2089,7 @@ function renderMiniAppHtml(env) {
   </div>
 
   <nav class="bottom-nav">
-    <button type="button" class="nav-btn active" data-sec="sec-play">🎱<span>Jugar</span></button>
+    <button type="button" class="nav-btn active" data-sec="sec-play">©️<span>Jugar</span></button>
     <button type="button" class="nav-btn" data-sec="sec-wallet">💳<span>Billetera</span></button>
     <button type="button" class="nav-btn" data-sec="sec-refs">👥<span>Referidos</span></button>
     <button type="button" class="nav-btn" data-sec="sec-results">📊<span>Resultados</span></button>
@@ -2196,8 +2195,8 @@ function renderMiniAppHtml(env) {
 
     const POOL_OPTIONS = {
       size: [
-        { val: "small", label: "⬇️ Pequeño", fixedPct: "190%" },
-        { val: "big", label: "⬆️ Grande", fixedPct: "190%" }
+        { val: "small", label: "🔽 Pequeño", fixedPct: "190%" },
+        { val: "big", label: "🔼 Grande", fixedPct: "190%" }
       ],
       color: [
         { val: "green", label: "🟢 Verde", fixedPct: "250%" },
