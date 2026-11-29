@@ -1377,6 +1377,38 @@ function getNetMultiplier(pool, selection) {
   return 1.0;
 }
 
+function getCandidateScore(num, optionTotals) {
+  const numStr = String(num);
+  const sizeVal = getSizeFromNumber(num);
+  const colorVal = getColorFromNumber(num);
+
+  const amtNum = round2(optionTotals.number.get(numStr) || 0);
+  const amtSize = round2(optionTotals.size.get(sizeVal) || 0);
+  const amtColor = round2(optionTotals.color.get(colorVal) || 0);
+
+  return round2(amtNum + amtSize + amtColor);
+}
+
+function pickCoherentWinningNumber(optionTotals) {
+  let bestScore = Infinity;
+  let candidates = [];
+
+  for (let n = 0; n <= 9; n++) {
+    const score = getCandidateScore(n, optionTotals);
+    if (score < bestScore) {
+      bestScore = score;
+      candidates = [n];
+    } else if (score === bestScore) {
+      candidates.push(n);
+    }
+  }
+
+  if (candidates.length === 0) {
+    return secureRandomInt(0, 9);
+  }
+  return candidates[secureRandomInt(0, candidates.length - 1)];
+}
+
 async function settleRound(round, env) {
   const claimRes = await env.DB_BETS.prepare(
     `UPDATE rounds SET status = 'settling' WHERE round_id = ? AND status IN ('open', 'locked')`
@@ -1432,22 +1464,10 @@ async function settleRound(round, env) {
     }
   }
 
-  const hasAnySizeBet = bets.some((b) => b.pool === "size");
-  const hasAnyColorBet = bets.some((b) => b.pool === "color");
-  const hasAnyNumberBet = bets.some((b) => b.pool === "number");
-
-  const winNumberStr = hasAnyNumberBet
-    ? pickLeastAmountOption("number", optionTotals.number)
-    : String(secureRandomInt(0, 9));
-  const winNum = Number(winNumberStr);
-
-  const winSize = hasAnySizeBet
-    ? pickLeastAmountOption("size", optionTotals.size)
-    : getSizeFromNumber(winNum);
-
-  const winColor = hasAnyColorBet
-    ? pickLeastAmountOption("color", optionTotals.color)
-    : getColorFromNumber(winNum);
+  const winNum = pickCoherentWinningNumber(optionTotals);
+  const winNumberStr = String(winNum);
+  const winSize = getSizeFromNumber(winNum);
+  const winColor = getColorFromNumber(winNum);
 
   const winByPool = {
     size: winSize,
