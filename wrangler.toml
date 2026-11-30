@@ -5,12 +5,13 @@ workers_dev = true
 preview_urls = false
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "0 20 * * *"]
 
 [vars]
 BOT_USERNAME = "CarambolaPool_bot"
 MINIAPP_URL = "https://carambola-pool.naransal05.workers.dev/app"
 RESULTS_CHANNEL = "@CarambolaPool_Oficial"
+DAILY_SWEEP_CRON = "0 20 * * *"
 
 [[d1_databases]]
 binding = "DB_CORE"
