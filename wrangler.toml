@@ -9,9 +9,25 @@ crons = ["* * * * *", "0 20 * * *"]
 
 [vars]
 BOT_USERNAME = "CarambolaPool_bot"
+COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3"
+DAILY_SWEEP_CRON = "0 20 * * *"
 MINIAPP_URL = "https://carambola-pool.naransal05.workers.dev/app"
 RESULTS_CHANNEL = "@CarambolaPool_Oficial"
-DAILY_SWEEP_CRON = "0 20 * * *"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true
 
 [[d1_databases]]
 binding = "DB_CORE"
