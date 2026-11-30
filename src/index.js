@@ -11,6 +11,27 @@ const POOL_OPTIONS = {
   size: ["small", "big"],
 };
 
+// --- CACHÉ CORTA PARA ESTADO PÚBLICO (/api/state) ---
+const PUBLIC_STATE_CACHE_TTL_MS = 1800;
+let publicStateCache = {
+  expiresAt: 0,
+  payload: null,
+};
+
+async function getCachedPublicState(loadFreshPublicState) {
+  const now = Date.now();
+  if (publicStateCache.payload && now < publicStateCache.expiresAt) {
+    return publicStateCache.payload;
+  }
+
+  const fresh = await loadFreshPublicState();
+  publicStateCache = {
+    expiresAt: Date.now() + PUBLIC_STATE_CACHE_TTL_MS,
+    payload: fresh,
+  };
+  return fresh;
+}
+
 const VALID_SELECTIONS = {
   color: new Set(POOL_OPTIONS.color),
   size: new Set(POOL_OPTIONS.size),
@@ -67,13 +88,26 @@ export default {
 
       const liteMode = url.searchParams.get("lite") === "1";
 
-      const [poolTotals, recent] = await Promise.all([
-        getRoundPoolTotals(env.DB_BETS, round.round_id),
-        env.DB_HISTORY.prepare(
-          `SELECT round_number, winning_number, winning_size, winning_color, total_volume, settled_at
-           FROM round_history ORDER BY round_number DESC LIMIT 10`
-        ).all(),
-      ]);
+            const publicData = await getCachedPublicState(async () => {
+        const [totals, recentRows] = await Promise.all([
+          getRoundPoolTotals(env.DB_BETS, round.round_id),
+          env.DB_HISTORY.prepare(
+            `SELECT round_number, winning_number, winning_size, winning_color, total_volume, settled_at
+             FROM round_history ORDER BY round_number DESC LIMIT 10`
+          ).all(),
+        ]);
+        return {
+          roundId: round.round_id,
+          poolTotals: totals,
+          recent: recentRows.results || [],
+        };
+      });
+
+      const poolTotals =
+        publicData.roundId === round.round_id
+          ? publicData.poolTotals
+          : await getRoundPoolTotals(env.DB_BETS, round.round_id);
+      const recentResults = publicData.recent;
 
       let userState = null;
       const initDataHeader = request.headers.get("X-Telegram-Init-Data");
@@ -149,15 +183,15 @@ export default {
             let withdrawals = [];
             let used24h = 0;
 
-            if (!liteMode) {
+                       if (!liteMode) {
               const [myDeposits, myWithdrawals, withdrawnSum] = await Promise.all([
                 env.DB_LEDGER.prepare(
-                  `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
+                  `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 15`
                 )
                   .bind(uid)
                   .all(),
                 env.DB_LEDGER.prepare(
-                  `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
+                  `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 15`
                 )
                   .bind(uid)
                   .all(),
@@ -197,16 +231,15 @@ export default {
         }
       }
 
-      return jsonResponse({
+        return jsonResponse({
         ok: true,
         server_time: now,
         round,
         pool_totals: poolTotals,
-        recent: recent.results || [],
+        recent: recentResults,
         user: userState,
       });
     }
-
     if (request.method === "POST" && url.pathname === "/api/bet") {
       return await handlePlaceBet(request, env);
     }
@@ -413,9 +446,9 @@ async function maybeSweepDailyHouseProfit(env) {
     await notifyAdmins(env.BOT_TOKEN, {
       text:
         `💰 <b>Envío Diario a Wallet Fría Completado</b>\n\n` +
-        `💵 Enviado: <b>${amountToSend.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>\n` +
-        `🧊 Wallet fría: <code>${escapeHtml(coldDest)}</code>\n` +
-        `🔗 TX: <code>${escapeHtml(txHash)}</code>\n` +
+        `📤 Enviado: <b>${amountToSend.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+        `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>\n` +
+        `🔗 HASH: <code>${escapeHtml(txHash)}</code>\n` +
         `⛽ BNB en caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) : "N/D"} BNB</b>\n` +
         `✅ Restante disponible: <b>${updated.availableProfit.toFixed(2)}</b>`,
       parse_mode: "HTML",
@@ -509,14 +542,14 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     await sendTelegramMessage(env.BOT_TOKEN, {
       chat_id: chatId,
       text: [
-        "💰 <b>Panel de Ganancia — Carambola Pool</b>",
+        "💰 <b>Panel de Ganancias — Carambola Pool</b>",
         "",
         `📈 Ganancia generada: <b>${s.totalEarned.toFixed(2)}</b>`,
-        `💵 Ya retirado / enviado: <b>${s.totalWithdrawn.toFixed(2)}</b>`,
+        `📤 Ya retirado / enviado: <b>${s.totalWithdrawn.toFixed(2)}</b>`,
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
         `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "No configurado"}</b>`,
-        `🧊 Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
+        `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
         "",
         "Mover ganancia ahora a wallet fría: <code>/retiro</code>",
       ].join("\n"),
@@ -543,9 +576,9 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
         text: [
           "✅ <b>Ganancia enviada a la wallet fría</b>",
           "",
-          `💵 Monto enviado: <b>${res.amount.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>`,
-          `🧊 Wallet fría: <code>${escapeHtml(res.destination)}</code>`,
-          `🔗 TX: <code>${escapeHtml(res.tx_hash)}</code>`,
+          `📤 Monto enviado: <b>${res.amount.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>`,
+          `❄️ Wallet fría: <code>${escapeHtml(res.destination)}</code>`,
+          `🔗 HASH: <code>${escapeHtml(res.tx_hash)}</code>`,
           `📊 Total retirado acumulado: <b>${res.total_withdrawn_after.toFixed(2)}</b>`,
           `✅ Ganancia restante disponible: <b>${res.available_after.toFixed(2)}</b>`,
         ].join("\n"),
@@ -554,7 +587,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     } catch (err) {
       await sendTelegramMessage(env.BOT_TOKEN, {
         chat_id: chatId,
-        text: `❌ Error al mover ganancia a la wallet fría: <code>${escapeHtml(err?.message || "fallo RPC")}</code>`,
+        text: `❌ Error al mover ganancias a la wallet fría: <code>${escapeHtml(err?.message || "fallo RPC")}</code>`,
         parse_mode: "HTML",
       });
     }
@@ -866,6 +899,9 @@ async function handleAutoWithdraw(request, env) {
         settledAt
       ),
     ]);
+    try {
+      await publishUserWithdrawalToChannel(env, telegramId, amount, destination, txHash);
+    } catch {}
 
     return jsonResponse({
       ok: true,
@@ -877,6 +913,7 @@ async function handleAutoWithdraw(request, env) {
       balance: balAfter,
       remaining_24h: round2(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
     });
+
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
     await env.DB_LEDGER.prepare(
@@ -1926,7 +1963,7 @@ async function settleRound(round, env) {
     )
     .run();
 
-  await env.DB_BETS.prepare(
+    await env.DB_BETS.prepare(
     `UPDATE rounds
      SET status = 'settled', winning_number = ?, winning_size = ?, winning_color = ?,
          total_volume = ?, jackpot_tax_amount = 0, settled_at = ?
@@ -1934,9 +1971,11 @@ async function settleRound(round, env) {
   )
     .bind(winNum, winSize, winColor, totalVolume, settledAt, round.round_id)
     .run();
+
+  publicStateCache.expiresAt = 0;
 }
 
-async function sendChannelMessageWithDiag(token, channel, htmlText) {
+async function sendChannelMessageWithDiag(token, channel, htmlText, pin = false) {
   if (!token || !channel) {
     return { ok: false, error: "Falta BOT_TOKEN o canal" };
   }
@@ -1956,8 +1995,7 @@ async function sendChannelMessageWithDiag(token, channel, htmlText) {
     }
     const messageId = json?.result?.message_id || null;
 
-    // Fijar únicamente en el canal principal (nunca en el chat vinculado)
-    if (messageId) {
+    if (pin && messageId) {
       await fetch(`https://api.telegram.org/bot${token}/pinChatMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1992,15 +2030,14 @@ async function publishRoundResultToChannel(env, data) {
       : "small";
 
   const colorLabel = resolvedColor === "blue" ? "🔵 Azul" : "🔴 Rojo";
-  const sizeLabel = resolvedSize === "big" ? "🔼 Grande (5–9)" : "🔽 Pequeño (0–4)";
+  const sizeLabel = resolvedSize === "big" ? "🔺️ Grande (5–9)" : "🔻 Pequeño (0–4)";
 
   const text =
     `©️ <b>Resultado Oficial — Ronda #${escapeHtml(String(data?.roundNumber ?? ""))}</b>\n\n` +
-    `🎯 <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
-    `🎨 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
-    `📐 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
-    `💰 <b>Volumen de la ronda:</b> <code>${escapeHtml(round2(Number(data?.totalVolume) || 0).toFixed(2))}</code>`;
-
+    `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
+    `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
+    `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
+    
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
     await notifyAdmins(env.BOT_TOKEN, {
@@ -2010,6 +2047,23 @@ async function publishRoundResultToChannel(env, data) {
     return null;
   }
   return diag.message_id;
+}
+
+async function publishUserWithdrawalToChannel(env, telegramId, amount, destination, txHash) {
+  if (ADMIN_TELEGRAM_IDS.has(Number(telegramId))) {
+    return null;
+  }
+  const channel = getChannelTarget(env);
+  const shortDest = `${destination.slice(0, 6)}...${destination.slice(-4)}`;
+  const text =
+    `📤 <b>Retiro Confirmado — Carambola Pool</b>\n\n` +
+    `👤 <b>Usuario:</b> <code>${escapeHtml(String(telegramId))}</code>\n` +
+    `💵 <b>Monto:</b> <b>${escapeHtml(round2(Number(amount) || 0).toFixed(2))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+    `📥 <b>Destino:</b> <code>${escapeHtml(shortDest)}</code>\n` +
+    `🔗 <b>HASH:</b> <code>${escapeHtml(String(txHash || ""))}</code>`;
+
+  const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text, true);
+  return diag?.message_id || null;
 }
 
 /* ==================== BOT TELEGRAM (/START & COMANDOS ADMIN) ==================== */
@@ -2100,22 +2154,18 @@ async function handleTelegramUpdate(update, env) {
     });
   } catch {}
 
-  const welcomeText =
-    `©️ <b>Carambola Pool</b> · ¡Hola, ${escapeHtml(firstName)}!\n\n` +
-    `⏱ Rondas cada <b>3 min</b> (cierre <b>10s</b> antes).\n` +
-    `💵 Apuesta mínima: <b>0.10</b> en <b>Color</b> (🔴 Rojo / 🔵 Azul · 190% · 1.90x) y <b>Tamaño</b> (🔽 Pequeño 0–4 / 🔼 Grande 5–9 · 190% · 1.90x).\n` +
-    `👥 Referidos (2 niveles): <b>1.5%</b> (L1) y <b>1.0%</b> (L2).\n` +
-    `💳 Depósitos (mín. <b>1</b>) y retiros (mín. <b>5</b>, máx. <b>50</b>, 24h máx. <b>150</b>) automáticos en <b>${escapeHtml(WALLET_METHOD)}</b>.\n\n` +
-    `📢 Resultados en vivo: ${escapeHtml(resultsChannel)}\n` +
-    `🔗 Tu enlace de referido:\n<code>${escapeHtml(inviteLink)}</code>`;
-
+    const welcomeText =
+    `©️ <b>Carambola Pool</b> · ¡Qué alegría saludarte, ${escapeHtml(firstName)}!\n\n` +
+    `⚡️ La tasa fija es de <b>1.9x</b> porque el <b>0.10</b> restante está destinado a los porcentajes de referidos.\n\n` +
+    `💡 Juega siempre con calma y responsabilidad, arriesga solo lo que estés dispuesto a perder.\n\n` +
+    
   await sendTelegramMessage(env.BOT_TOKEN, {
     chat_id: chatId,
     text: welcomeText,
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "📢 Canal Oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
+        [{ text: "🌐 Canal Oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
       ],
     },
   });
@@ -2227,9 +2277,40 @@ function renderMiniAppHtml(env) {
     .dot-red { background: #ef4444; }
     .dot-blue { background: #3b82f6; }
     .info-box { background: #0e1626; border: 1px solid #243454; border-radius: 10px; padding: 10px 12px; margin: 8px 0; font-size: 12px; color: #cbd5e1; line-height: 1.45; }
-    .bottom-nav { position: fixed; left: 0; right: 0; bottom: 0; background: #0e1524; border-top: 1px solid #263554; display: grid; grid-template-columns: repeat(4, 1fr); padding: 6px 8px; z-index: 50; }
-    .nav-btn { background: transparent; border: none; color: #94a3b8; font-size: 11px; font-weight: 600; padding: 6px 4px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-    .nav-btn.active { background: #172540; color: #93c5fd; }
+    .bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: #f1f5f9;
+      border-top: 1px solid #cbd5e1;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 6px 8px;
+      z-index: 50;
+    }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: #0f172a;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 4px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .nav-btn.active {
+      background: #0f172a;
+      color: #ffffff;
+      font-weight: 700;
+    }
+
     .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
     .channel-link:hover { text-decoration: underline; }
     .round-gain-banner { display: none; margin: 8px 0 12px; padding: 11px 13px; border-radius: 12px; background: linear-gradient(135deg, #103324 0%, #152947 100%); border: 1px solid #22c55e; color: #dcfce7; font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.16); }
@@ -2260,15 +2341,15 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="options-container" class="grid-opts"></div>
-    <p class="disclaimer">* Mercados independientes: Color (🔴 Rojo / 🔵 Azul) y Tamaño (🔽 Pequeño 0–4 / 🔼 Grande 5–9). Pago neto 190% (1.90x).</p>
+    <p class="disclaimer">* Mercados independientes: Color (🔴 Rojo / 🔵 Azul) | Tamaño (🔻 Pequeño / 🔺️ Grande). Pago neto 190% (1.90x).</p>
 
     <p>Monto de apuesta (mín. 0.10):</p>
     <input id="bet-amount" type="text" inputmode="decimal" value="0.10" style="margin-bottom:4px;" />
     <div class="amounts">
       <button type="button" class="opt amt-btn" data-amt="0.10">0.10</button>
+      <button type="button" class="opt amt-btn" data-amt="0.20">0.20</button>
       <button type="button" class="opt amt-btn" data-amt="0.50">0.50</button>
       <button type="button" class="opt amt-btn" data-amt="1">1</button>
-      <button type="button" class="opt amt-btn" data-amt="5">5</button>
     </div>
 
     <button id="btn-place-bet" type="button" class="btn-bet">Confirmar Apuesta</button>
@@ -2279,35 +2360,41 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div id="sec-wallet" class="card" style="display:none;">
-    <h2>Depósitos y Retiros Automáticos (USDT BEP20)</h2>
+    <h2>Depósitos y retiros automáticos (USDT BEP20)</h2>
     <div class="tabs">
       <button type="button" id="wtab-dep" class="tab active">Depositar</button>
       <button type="button" id="wtab-wdr" class="tab">Retirar</button>
     </div>
 
     <div id="form-deposit">
-      <div class="fixed-method">Red: USDT BEP20 · Depósito mínimo: 1.00 USDT BEP20</div>
+      <div class="fixed-method">Depósito mínimo: 1.00 USDT • Red BEP20</div>
       <div class="wallet-box">
         <span id="deposit-address-text" class="wallet-addr">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
       <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
-      <button id="btn-deposit" type="button" class="btn-sec">Acreditar Depósito Automático</button>
+      <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito automático</button>
     </div>
 
     <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Red: USDT BEP20 · Mín. 5 · Máx. 50 · 24h: 150</div>
+      <div class="fixed-method"Mín. 5 - Máx. 50 | 24h: 150 • Red: USDT BEP20</div>
       <p id="limit-24h-info">Disponible en 24h: 150.00 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5.00 a 50.00)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
-      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar Retiro Automático</button>
+      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
     <div id="wallet-feedback" class="status-msg"></div>
-    <div id="wallet-history" style="margin-top:8px;"></div>
+      <div id="wallet-history" style="margin-top:12px;">
+      <p style="margin-bottom:6px;"><strong>Historial de depósitos:</strong></p>
+      <div id="deposits-list" class="info-box" style="margin-top:0;">Sin depósitos recientes.</div>
+
+      <p style="margin:10px 0 6px;"><strong>Historial de retiros:</strong></p>
+      <div id="withdrawals-list" class="info-box" style="margin-top:0;">Sin retiros recientes.</div>
+    </div>
   </div>
 
-    <div id="sec-refs" class="card" style="display:none;">
+  <div id="sec-refs" class="card" style="display:none;">
     <h2>Referidos (2 Niveles: L1 y L2)</h2>
     <p id="ref-earnings-view">Ganancias totales por referidos: 0.00</p>
     <div class="wallet-box">
@@ -2330,7 +2417,7 @@ function renderMiniAppHtml(env) {
 
     <div class="info-box">
       <strong>¿Cómo funciona?</strong><br/>
-      • <b>Nivel 1 (L1):</b> Ganas <b>1.5%</b> sobre las apuestas de quienes entran directo con tu enlace.<br/>
+      • <b>Nivel 1 (L1):</b> Ganas <b>1.5%</b> sobre las apuestas de quienes entran directo con tu enlace de referencia.<br/>
       • <b>Nivel 2 (L2):</b> Ganas <b>1.0%</b> sobre las apuestas de quienes inviten tus referidos de Nivel 1.<br/>
       • Las comisiones se acreditan automáticamente a tu saldo al liquidarse cada ronda.
     </div>
@@ -2340,21 +2427,21 @@ function renderMiniAppHtml(env) {
   <div id="sec-results" class="card" style="display:none;">
     <div class="row" style="margin-bottom:10px;">
       <h2 style="margin:0;">Últimos resultados</h2>
-      <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">📢 Ir al canal</a>
+      <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">🌐 Ir al canal</a>
     </div>
     <div id="recent-list">Cargando...</div>
     <div class="info-box" style="margin-top:12px;">
       <strong>Retornos netos de referencia:</strong><br/>
       • <b>Color (Rojo / Azul):</b> 190% (1.90x)<br/>
-      • <b>Tamaño (Pequeño 0–4 / Grande 5–9):</b> 190% (1.90x)
+      • <b>Tamaño (Pequeño / Grande):</b> 190% (1.90x)
     </div>
   </div>
 
   <nav class="bottom-nav">
     <button type="button" class="nav-btn active" data-sec="sec-play">©️<span>Jugar</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-wallet">💳<span>Billetera</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-wallet">💲<span>Billetera</span></button>
     <button type="button" class="nav-btn" data-sec="sec-refs">👥<span>Referidos</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-results">📊<span>Resultados</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-results">®️<span>Resultados</span></button>
   </nav>
 
   <script>
@@ -2365,7 +2452,7 @@ function renderMiniAppHtml(env) {
 
     const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
     document.getElementById("tg-user").textContent = u
-      ? "Jugador: " + (u.first_name || "") + " (ID: " + u.id + ")"
+      ? "Jugador: " + (u.first_name || "") + " (🆔️ " + u.id + ")"
       : "Ábrelo desde @CarambolaPool_bot";
 
     if (u && u.id) {
@@ -2381,7 +2468,7 @@ function renderMiniAppHtml(env) {
       if (cleanHandle.indexOf("http://t.me/") === 0) cleanHandle = cleanHandle.slice(12);
       if (cleanHandle && isNaN(Number(cleanHandle))) {
         channelLinkEl.href = "https://t.me/" + cleanHandle;
-        channelLinkEl.textContent = "📢 @" + cleanHandle;
+        channelLinkEl.textContent = "🌐 @" + cleanHandle;
       } else {
         channelLinkEl.style.display = "none";
       }
@@ -2431,7 +2518,7 @@ function renderMiniAppHtml(env) {
       setTimedText("ref-feedback", "ref", msg, color, autoClearMs);
     }
 
-    document.querySelectorAll(".nav-btn[data-sec]").forEach(function (btn) {
+        document.querySelectorAll(".nav-btn[data-sec]").forEach(function (btn) {
       btn.onclick = function () {
         document.querySelectorAll(".nav-btn[data-sec]").forEach(function (b) { b.classList.remove("active"); });
         btn.classList.add("active");
@@ -2442,6 +2529,9 @@ function renderMiniAppHtml(env) {
         setBetFeedback("", "#cbd5e1", 0);
         setWalletFeedback("", "#cbd5e1", 0);
         setRefFeedback("", "#cbd5e1", 0);
+        if (target === "sec-wallet") {
+          refreshState(false, false);
+        }
       };
     });
 
@@ -2449,6 +2539,7 @@ function renderMiniAppHtml(env) {
     let currentSelection = "red";
     let shownSettledRoundId = null;
     let isRefreshing = false;
+    let refreshInFlight = null;
     let pollTimer = null;
     let roundData = null;
     let serverOffset = 0;
@@ -2460,12 +2551,12 @@ function renderMiniAppHtml(env) {
 
     const POOL_OPTIONS = {
       color: [
-        { val: "red", label: "🔴 Rojo (0,2,4,6,8)", fixedPct: "190%" },
-        { val: "blue", label: "🔵 Azul (1,3,5,7,9)", fixedPct: "190%" }
+        { val: "red", label: "🔴 Rojo (0•2•4•6•8)", fixedPct: "190%" },
+        { val: "blue", label: "🔵 Azul (1•3•5•7•9)", fixedPct: "190%" }
       ],
       size: [
-        { val: "small", label: "🔽 Pequeño (0–4)", fixedPct: "190%" },
-        { val: "big", label: "🔼 Grande (5–9)", fixedPct: "190%" }
+        { val: "small", label: "🔻 Pequeño (0–4)", fixedPct: "190%" },
+        { val: "big", label: "🔺️ Grande (5–9)", fixedPct: "190%" }
       ]
     };
 
@@ -2616,108 +2707,165 @@ function renderMiniAppHtml(env) {
       );
     };
 
-            async function refreshState(lite = true, silent = false) {
-      if (isRefreshing) return;
-      if (silent && typeof document !== "undefined" && document.hidden) return;
-      isRefreshing = true;
+      async function refreshState(lite = true, silent = false) {
+  if (silent && typeof document !== "undefined" && document.hidden) return;
+  if (refreshInFlight) return refreshInFlight;
 
-      try {
-        const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
-        const endpoint = lite ? "/api/state?lite=1" : "/api/state";
-        const res = await fetch(endpoint, { headers: headers });
-        const data = await res.json();
-        if (!data.ok) return;
+  refreshInFlight = (async () => {
+    isRefreshing = true;
+    try {
+      const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
+      const endpoint = lite ? "/api/state?lite=1" : "/api/state";
+      const res = await fetch(endpoint, { headers: headers });
+      const data = await res.json();
+      if (!data.ok) return;
 
-        serverOffset = data.server_time - Date.now();
-        roundData = data.round;
-        renderOptions();
+      serverOffset = data.server_time - Date.now();
+      roundData = data.round;
+      renderOptions();
 
-        if (data.user) {
-          document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
-          if (data.user.referrals) {
-            const r = data.user.referrals;
-            document.getElementById("ref-earnings-view").textContent =
-              "Ganancias totales por referidos: " + Number(r.total_earnings || 0).toFixed(2);
-            document.getElementById("ref-l1-count").textContent = String(r.l1_count ?? 0);
-            document.getElementById("ref-l2-count").textContent = String(r.l2_count ?? 0);
-            document.getElementById("ref-l1-earnings").textContent = Number(r.l1_earnings || 0).toFixed(2);
-            document.getElementById("ref-l2-earnings").textContent = Number(r.l2_earnings || 0).toFixed(2);
-          } else if (typeof data.user.referral_earnings === "number") {
-            document.getElementById("ref-earnings-view").textContent =
-              "Ganancias totales por referidos: " + Number(data.user.referral_earnings).toFixed(2);
-          }
-
-          const gainBanner = document.getElementById("round-gain-banner");
-          const gainMain = document.getElementById("round-gain-main");
-          const gainSub = document.getElementById("round-gain-sub");
-          const lrs = data.user.last_round_summary;
-
-          if (gainBanner && lrs && Number(lrs.net_added) > 0) {
-            const addedStr = "+" + Number(lrs.net_added).toFixed(2);
-            const parts = [];
-            if (Number(lrs.won_amount) > 0) {
-              parts.push("Premios: +" + Number(lrs.won_amount).toFixed(2));
-            }
-            if (Number(lrs.ref_amount) > 0) {
-              parts.push("Referidos: +" + Number(lrs.ref_amount).toFixed(2));
-            }
-            gainMain.innerHTML = "🎉 <strong>" + addedStr + "</strong> sumados a tu saldo en la <strong>Ronda #" + lrs.round_number + "</strong>";
-            gainSub.textContent = parts.join(" · ");
-            gainBanner.style.display = "block";
-
-            if (shownSettledRoundId !== null && shownSettledRoundId !== lrs.round_id) {
-              setBetFeedback("🎉 Ronda #" + lrs.round_number + " liquidada: " + addedStr + " a tu saldo", "#86efac", 5000);
-            }
-            shownSettledRoundId = lrs.round_id;
-          } else if (gainBanner) {
-            gainBanner.style.display = "none";
-          }
-
-          if (!lite && typeof data.user.remaining_24h === "number") {
-            document.getElementById("limit-24h-info").textContent =
-              "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
-          }
-          const betsBox = document.getElementById("my-bets");
-          if (!data.user.round_bets || data.user.round_bets.length === 0) {
-            betsBox.textContent = "Ninguna aún";
-          } else {
-            betsBox.innerHTML = data.user.round_bets.map(function (b) {
-              return '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>";
-            }).join(" ");
-          }
-
-          if (!lite) {
-            const whBox = document.getElementById("wallet-history");
-            const items = [];
-            (data.user.deposits || []).forEach(function (d) {
-              items.push('<span class="pill">Dep +' + Number(d.amount).toFixed(2) + " USDT BEP20 [" + d.status + "]</span>");
-            });
-            (data.user.withdrawals || []).forEach(function (w) {
-              items.push('<span class="pill">Ret -' + Number(w.amount).toFixed(2) + " USDT BEP20 [" + w.status + "]</span>");
-            });
-            whBox.innerHTML = items.join(" ");
-          }
+      if (data.user) {
+        document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
+        if (data.user.referrals) {
+          const r = data.user.referrals;
+          document.getElementById("ref-earnings-view").textContent =
+            "Ganancias totales por referidos: " + Number(r.total_earnings || 0).toFixed(2);
+          document.getElementById("ref-l1-count").textContent = String(r.l1_count ?? 0);
+          document.getElementById("ref-l2-count").textContent = String(r.l2_count ?? 0);
+          document.getElementById("ref-l1-earnings").textContent = Number(r.l1_earnings || 0).toFixed(2);
+          document.getElementById("ref-l2-earnings").textContent = Number(r.l2_earnings || 0).toFixed(2);
+        } else if (typeof data.user.referral_earnings === "number") {
+          document.getElementById("ref-earnings-view").textContent =
+            "Ganancias totales por referidos: " + Number(data.user.referral_earnings).toFixed(2);
         }
 
-        const recBox = document.getElementById("recent-list");
-        if (!data.recent || data.recent.length === 0) {
-          recBox.textContent = "Aún no hay rondas cerradas desde el reinicio.";
+        const gainBanner = document.getElementById("round-gain-banner");
+        const gainMain = document.getElementById("round-gain-main");
+        const gainSub = document.getElementById("round-gain-sub");
+        const lrs = data.user.last_round_summary;
+
+        if (gainBanner && lrs && Number(lrs.net_added) > 0) {
+          const addedStr = "+" + Number(lrs.net_added).toFixed(2);
+          const parts = [];
+          if (Number(lrs.won_amount) > 0) {
+            parts.push("Premios: +" + Number(lrs.won_amount).toFixed(2));
+          }
+          if (Number(lrs.ref_amount) > 0) {
+            parts.push("Referidos: +" + Number(lrs.ref_amount).toFixed(2));
+          }
+          gainMain.innerHTML = "🎉 <strong>" + addedStr + "</strong> sumados a tu saldo en la <strong>Ronda #" + lrs.round_number + "</strong>";
+          gainSub.textContent = parts.join(" · ");
+          gainBanner.style.display = "block";
+
+          if (shownSettledRoundId !== null && shownSettledRoundId !== lrs.round_id) {
+            setBetFeedback("🎉 Ronda #" + lrs.round_number + " liquidada: " + addedStr + " a tu saldo", "#86efac", 5000);
+          }
+          shownSettledRoundId = lrs.round_id;
+        } else if (gainBanner) {
+          gainBanner.style.display = "none";
+        }
+
+        if (!lite && typeof data.user.remaining_24h === "number") {
+          document.getElementById("limit-24h-info").textContent =
+            "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
+        }
+        const betsBox = document.getElementById("my-bets");
+        if (!data.user.round_bets || data.user.round_bets.length === 0) {
+          betsBox.textContent = "Ninguna aún";
         } else {
-          recBox.innerHTML = data.recent.map(function (r) {
-            const c = colorFromWinNum(r.winning_number, r.winning_color);
-            const s = sizeFromWinNum(r.winning_number, r.winning_size);
-            return '<span class="pill"><span class="dot ' + colorDotClass(c) + '"></span>#' +
-              r.round_number + " → <strong>" + r.winning_number + "</strong> (" +
-              formatColorEs(c) + " · " + formatSizeEs(s) + ")</span>";
+          betsBox.innerHTML = data.user.round_bets.map(function (b) {
+            return '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>";
           }).join(" ");
         }
-        updateClock();
-      } catch (e) {
-        if (!silent) console.error("Error refrescando estado:", e);
-      } finally {
-        isRefreshing = false;
-      }
+
+                if (!lite) {
+          const depBox = document.getElementById("deposits-list");
+          const wdrBox = document.getElementById("withdrawals-list");
+          const deps = data.user.deposits || [];
+          const wdrs = data.user.withdrawals || [];
+
+          if (depBox) {
+            if (deps.length === 0) {
+              depBox.textContent = "Sin depósitos recientes.";
+            } else {
+              depBox.innerHTML = deps.map(function (d) {
+                const refShort = d.tx_reference
+                  ? String(d.tx_reference).slice(0, 10) + "..."
+                  : "";
+                return (
+                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                  "<strong>+" + Number(d.amount).toFixed(2) + " " + (d.method || "USDT BEP20") + "</strong> · " +
+                  "<span>[" + (d.status || "") + "]</span>" +
+                  (refShort ? '<div style="font-size:11px;color:#94a3b8;">TX: ' + refShort + "</div>" : "") +
+                  "</div>"
+                );
+              }).join("");
+            }
+          }
+
+          if (wdrBox) {
+            if (wdrs.length === 0) {
+              wdrBox.textContent = "Sin retiros recientes.";
+            } else {
+              wdrBox.innerHTML = wdrs.map(function (w) {
+                const destShort = w.destination
+                  ? String(w.destination).slice(0, 6) + "..." + String(w.destination).slice(-4)
+                  : "";
+                const txShort = w.tx_hash
+                  ? String(w.tx_hash).slice(0, 10) + "..."
+                  : "";
+                return (
+                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                  "<strong>-" + Number(w.amount).toFixed(2) + " " + (w.method || "USDT BEP20") + "</strong> · " +
+                  "<span>[" + (w.status || "") + "]</span>" +
+                  '<div style="font-size:11px;color:#94a3b8;">' +
+                  (destShort ? "Destino: " + destShort : "") +
+                  (txShort ? " · TX: " + txShort : "") +
+                  "</div></div>"
+                );
+              }).join("");
+            }
+          }
+        }
+
+        const recentBox = document.getElementById("recent-list");
+        if (recentBox) {
+          const rows = Array.isArray(data.recent) ? data.recent : [];
+          if (rows.length === 0) {
+            recentBox.textContent = "Aún no hay rondas liquidadas.";
+          } else {
+            recentBox.innerHTML = rows.map(function (r) {
+              const col = colorFromWinNum(r.winning_number, r.winning_color);
+              const colLabel = formatColorEs(col);
+              const sz = sizeFromWinNum(r.winning_number, r.winning_size);
+              const szLabel = formatSizeEs(sz);
+              const vol = Number(r.total_volume || 0).toFixed(2);
+              return (
+                '<div style="padding:6px 0;border-bottom:1px solid #1e2d48;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                "<div>" +
+                "<strong>Ronda #" + r.round_number + "</strong> · " +
+                '<span class="pill"><span class="dot ' + colorDotClass(col) + '"></span>' + colLabel + "</span>" +
+                '<span class="pill">' + szLabel + " (" + r.winning_number + ")</span>" +
+                "</div>" +
+                '<div style="font-size:12px;color:#94a3b8;">Vol: ' + vol + "</div>" +
+                "</div>"
+              );
+            }).join("");
+          }
+        }
+
+      updateClock();
+
+    } catch (e) {
+      if (!silent) console.error("Error refrescando estado:", e);
+    } finally {
+      isRefreshing = false;
+      refreshInFlight = null;
     }
+  })();
+
+  return refreshInFlight;
+}
 
     function updateClock() {
       const btn = document.getElementById("btn-place-bet");
@@ -2731,7 +2879,7 @@ function renderMiniAppHtml(env) {
         "Ronda #" + roundData.round_number + " · " + (isLocked ? "BLOQUEADA" : "ABIERTA") + " · Cierre en " + secsLeft + "s";
 
       if (isLocked) {
-        badge.textContent = "🔒 Bloqueada (10s)";
+        badge.textContent = "🛑 Apuestas bloqueadas (10s)";
         badge.className = "badge locked";
         btn.disabled = true;
       } else {
