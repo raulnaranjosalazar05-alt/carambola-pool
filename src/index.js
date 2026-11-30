@@ -2280,18 +2280,18 @@ function renderMiniAppHtml(env) {
       left: 0;
       right: 0;
       bottom: 0;
-      background: #f1f5f9;
-      border-top: 1px solid #cbd5e1;
+      background: #101827;
+      border-top: 1px solid #263554;
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 4px;
-      padding: 6px 8px;
+      gap: 6px;
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
       z-index: 50;
     }
     .nav-btn {
       background: transparent;
-      border: none;
-      color: #0f172a;
+      border: 1px solid transparent;
+      color: #94a3b8;
       font-size: 11px;
       font-weight: 600;
       padding: 6px 4px;
@@ -2301,11 +2301,12 @@ function renderMiniAppHtml(env) {
       flex-direction: column;
       align-items: center;
       gap: 2px;
-      transition: background 0.15s ease, color 0.15s ease;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
     .nav-btn.active {
-      background: #0f172a;
-      color: #ffffff;
+      background: #1d2d4a;
+      border-color: #3b82f6;
+      color: #f8fafc;
       font-weight: 700;
     }
 
@@ -2852,13 +2853,16 @@ function renderMiniAppHtml(env) {
                 '<div style="font-size:12px;color:#94a3b8;">Vol: ' + vol + "</div>" +
                 "</div>"
               );
-            }).join("");
+              }).join("");
+            }
           }
         }
+      }
 
       updateClock();
 
     } catch (e) {
+
       if (!silent) console.error("Error refrescando estado:", e);
     } finally {
       isRefreshing = false;
