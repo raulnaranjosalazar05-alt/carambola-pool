@@ -81,18 +81,69 @@ export default {
         const verified = await verifyTelegramInitData(initDataHeader, env.BOT_TOKEN);
         if (verified?.user?.id) {
           const uid = verified.user.id;
-          const u = await env.DB_CORE.prepare(
-            `SELECT telegram_id, balance, locked_balance, referral_earnings FROM users WHERE telegram_id = ?`
+                    const lastSettledRound = await env.DB_BETS.prepare(
+            `SELECT round_id, round_number, winning_number, winning_color, winning_size, settled_at
+             FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 1`
+          ).first();
+
+          let lastRoundSummary = null;
+          if (lastSettledRound) {
+            const [wonRow, refRow] = await Promise.all([
+              env.DB_BETS.prepare(
+                `SELECT COALESCE(ROUND(SUM(payout_amount), 2), 0) AS won_sum
+                 FROM bets WHERE round_id = ? AND telegram_id = ? AND status = 'won'`
+              )
+                .bind(lastSettledRound.round_id, uid)
+                .first(),
+              env.DB_LEDGER.prepare(
+                `SELECT COALESCE(ROUND(SUM(amount), 2), 0) AS ref_sum
+                 FROM ledger_entries WHERE telegram_id = ? AND type = 'referral_commission' AND reference_id = ?`
+              )
+                .bind(uid, lastSettledRound.round_id)
+                .first(),
+            ]);
+
+            const wonAmount = round2(wonRow?.won_sum || 0);
+            const refAmount = round2(refRow?.ref_sum || 0);
+            const netAdded = round2(wonAmount + refAmount);
+
+            lastRoundSummary = {
+              round_id: lastSettledRound.round_id,
+              round_number: lastSettledRound.round_number,
+              winning_number: lastSettledRound.winning_number,
+              winning_color: lastSettledRound.winning_color,
+              winning_size: lastSettledRound.winning_size,
+              won_amount: wonAmount,
+              ref_amount: refAmount,
+              net_added: netAdded,
+              settled_at: lastSettledRound.settled_at,
+            };
+          }
+            const u = await env.DB_CORE.prepare(
+            `SELECT telegram_id, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings
+             FROM users WHERE telegram_id = ?`
           )
             .bind(uid)
             .first();
 
           if (u) {
-            const myBetsRes = await env.DB_BETS.prepare(
-              `SELECT pool, selection, amount, status, payout_amount FROM bets WHERE round_id = ? AND telegram_id = ?`
-            )
-              .bind(round.round_id, uid)
-              .all();
+            const [myBetsRes, l1CountRow, l2CountRow] = await Promise.all([
+              env.DB_BETS.prepare(
+                `SELECT pool, selection, amount, status, payout_amount FROM bets WHERE round_id = ? AND telegram_id = ?`
+              )
+                .bind(round.round_id, uid)
+                .all(),
+              env.DB_CORE.prepare(
+                `SELECT COUNT(*) AS cnt FROM users WHERE referrer_l1 = ?`
+              )
+                .bind(uid)
+                .first(),
+              env.DB_CORE.prepare(
+                `SELECT COUNT(*) AS cnt FROM users WHERE referrer_l2 = ?`
+              )
+                .bind(uid)
+                .first(),
+            ]);
 
             let deposits = [];
             let withdrawals = [];
@@ -117,11 +168,24 @@ export default {
               used24h = withdrawnSum;
             }
 
-            userState = {
+            const l1Earnings = round2(u.ref_l1_earnings);
+            const l2Earnings = round2(u.ref_l2_earnings);
+            const totalRefEarnings = round2(u.referral_earnings);
+
+                        userState = {
               telegram_id: u.telegram_id,
               balance: round2(u.balance),
               locked_balance: round2(u.locked_balance),
-              referral_earnings: round2(u.referral_earnings),
+              referral_earnings: totalRefEarnings,
+              referrals: {
+                l1_count: Number(l1CountRow?.cnt || 0),
+                l2_count: Number(l2CountRow?.cnt || 0),
+                l1_earnings: l1Earnings,
+                l2_earnings: l2Earnings,
+                total_earnings: totalRefEarnings,
+              },
+              last_round_summary: lastRoundSummary,
+
               withdrawn_24h: round2(used24h),
               remaining_24h: round2(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - used24h)),
               deposit_address: liteMode ? undefined : getDepositAddress(env),
@@ -203,7 +267,7 @@ export default {
     ctx.waitUntil(
       (async () => {
         await processRoundLifecycle(env, true);
-        const dailySweepCron = env.DAILY_SWEEP_CRON || "0 4 * * *";
+        const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
         if (event?.cron === dailySweepCron && typeof maybeSweepDailyHouseProfit === "function") {
           await maybeSweepDailyHouseProfit(env);
         } else if (event?.cron === dailySweepCron && typeof runScheduledHouseSweep === "function") {
@@ -1217,9 +1281,10 @@ async function handlePlaceBet(request, env) {
       400
     );
   }
-  if (!Number.isFinite(amount) || amount < MIN_BET_AMOUNT) {
+    if (!Number.isFinite(amount) || amount + 1e-9 < MIN_BET_AMOUNT) {
     return jsonResponse({ ok: false, error: `Apuesta mínima: ${MIN_BET_AMOUNT.toFixed(2)}` }, 400);
   }
+
 
   const now = Date.now();
   const round = await getActiveRound(env.DB_BETS);
@@ -1742,20 +1807,25 @@ async function settleRound(round, env) {
       await env.DB_BETS.batch(betUpdateStatements);
     }
 
-    const combinedUserUpdates = new Map();
+        const combinedUserUpdates = new Map();
 
     for (const [uid, delta] of userBalanceDelta.entries()) {
-      const cur = combinedUserUpdates.get(uid) || { balanceAdd: 0, refAdd: 0 };
+      const cur = combinedUserUpdates.get(uid) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
       cur.balanceAdd = round2(cur.balanceAdd + round2(delta));
       combinedUserUpdates.set(uid, cur);
     }
 
-      for (const [refId, credit] of refCredits.entries()) {
-      const totalRef = round2(credit.l1 + credit.l2);
+    for (const [refId, credit] of refCredits.entries()) {
+      const l1Add = round2(credit.l1);
+      const l2Add = round2(credit.l2);
+      const totalRef = round2(l1Add + l2Add);
       if (totalRef <= 0) continue;
-      const cur = combinedUserUpdates.get(refId) || { balanceAdd: 0, refAdd: 0 };
+
+      const cur = combinedUserUpdates.get(refId) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
       cur.balanceAdd = round2(cur.balanceAdd + totalRef);
       cur.refAdd = round2(cur.refAdd + totalRef);
+      cur.l1Add = round2(cur.l1Add + l1Add);
+      cur.l2Add = round2(cur.l2Add + l2Add);
       combinedUserUpdates.set(refId, cur);
 
       const prevRefBal = round2(userMap.get(refId)?.balance || 0);
@@ -1771,7 +1841,7 @@ async function settleRound(round, env) {
           totalRef,
           refBalAfter,
           round.round_id,
-          `Comisión referidos Ronda #${round.round_number} (L1:${credit.l1}, L2:${credit.l2})`,
+          `Comisión referidos Ronda #${round.round_number} (L1:${l1Add}, L2:${l2Add})`,
           settledAt
         )
       );
@@ -1779,24 +1849,22 @@ async function settleRound(round, env) {
 
     const coreStatements = [];
     for (const [uid, upd] of combinedUserUpdates.entries()) {
-      if (upd.balanceAdd === 0 && upd.refAdd === 0) continue;
+      if (upd.balanceAdd === 0 && upd.refAdd === 0 && upd.l1Add === 0 && upd.l2Add === 0) continue;
       coreStatements.push(
         env.DB_CORE.prepare(
           `UPDATE users
            SET balance = ROUND(balance + ?, 2),
                referral_earnings = ROUND(referral_earnings + ?, 2),
+               ref_l1_earnings = ROUND(ref_l1_earnings + ?, 2),
+               ref_l2_earnings = ROUND(ref_l2_earnings + ?, 2),
                updated_at = ?
            WHERE telegram_id = ?`
-        ).bind(upd.balanceAdd, upd.refAdd, settledAt, uid)
+        ).bind(upd.balanceAdd, upd.refAdd, upd.l1Add, upd.l2Add, settledAt, uid)
       );
     }
 
     if (coreStatements.length > 0) {
       await env.DB_CORE.batch(coreStatements);
-    }
-
-    if (ledgerStatements.length > 0) {
-      await env.DB_LEDGER.batch(ledgerStatements);
     }
 
     const statsStatements = [];
@@ -1840,8 +1908,8 @@ async function settleRound(round, env) {
     `INSERT OR IGNORE INTO round_history
       (round_id, round_number, winning_number, winning_size, winning_color,
        total_volume, total_payout, house_commission, referral_commission,
-       jackpot_contribution, channel_message_id, settled_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+       channel_message_id, settled_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       round.round_id,
@@ -2056,6 +2124,7 @@ async function handleTelegramUpdate(update, env) {
 /* ==================== UTILIDADES ==================== */
 
 function parseDecimal(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
   if (typeof val === "string") {
     const clean = val.trim().replace(",", ".");
     return clean === "" ? NaN : Number(clean);
@@ -2163,6 +2232,9 @@ function renderMiniAppHtml(env) {
     .nav-btn.active { background: #172540; color: #93c5fd; }
     .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
     .channel-link:hover { text-decoration: underline; }
+    .round-gain-banner { display: none; margin: 8px 0 12px; padding: 11px 13px; border-radius: 12px; background: linear-gradient(135deg, #103324 0%, #152947 100%); border: 1px solid #22c55e; color: #dcfce7; font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.16); }
+    .round-gain-banner strong { color: #86efac; font-size: 14px; }
+    .round-gain-sub { font-size: 11.5px; color: #bbf7d0; opacity: 0.92; margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -2176,8 +2248,12 @@ function renderMiniAppHtml(env) {
     <p id="tg-user">Sesión: cargando...</p>
   </div>
 
-  <div id="sec-play" class="card">
+ <div id="sec-play" class="card">
     <h2>Apuestas (Mín. 0.10)</h2>
+    <div id="round-gain-banner" class="round-gain-banner">
+      <div id="round-gain-main"></div>
+      <div id="round-gain-sub" class="round-gain-sub"></div>
+    </div>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
       <button type="button" class="tab" data-pool="size">Tamaño</button>
@@ -2231,13 +2307,27 @@ function renderMiniAppHtml(env) {
     <div id="wallet-history" style="margin-top:8px;"></div>
   </div>
 
-  <div id="sec-refs" class="card" style="display:none;">
+    <div id="sec-refs" class="card" style="display:none;">
     <h2>Referidos (2 Niveles: L1 y L2)</h2>
-    <p id="ref-earnings-view">Ganancias por referidos: 0.00</p>
+    <p id="ref-earnings-view">Ganancias totales por referidos: 0.00</p>
     <div class="wallet-box">
       <span id="ref-link-text" class="wallet-addr">https://t.me/${botUsername}?start=ref_0</span>
       <button id="btn-copy-ref" type="button" class="btn-copy">Copiar</button>
     </div>
+
+    <div class="grid-opts" style="margin-top:8px;">
+      <div class="info-box" style="margin:0;">
+        <div style="font-weight:700;color:#93c5fd;margin-bottom:4px;">Nivel 1 (1.5%)</div>
+        <div>Referidos: <strong id="ref-l1-count">0</strong></div>
+        <div>Ganado: <strong id="ref-l1-earnings">0.00</strong></div>
+      </div>
+      <div class="info-box" style="margin:0;">
+        <div style="font-weight:700;color:#86efac;margin-bottom:4px;">Nivel 2 (1.0%)</div>
+        <div>Referidos: <strong id="ref-l2-count">0</strong></div>
+        <div>Ganado: <strong id="ref-l2-earnings">0.00</strong></div>
+      </div>
+    </div>
+
     <div class="info-box">
       <strong>¿Cómo funciona?</strong><br/>
       • <b>Nivel 1 (L1):</b> Ganas <b>1.5%</b> sobre las apuestas de quienes entran directo con tu enlace.<br/>
@@ -2357,6 +2447,9 @@ function renderMiniAppHtml(env) {
 
     let currentPool = "color";
     let currentSelection = "red";
+    let shownSettledRoundId = null;
+    let isRefreshing = false;
+    let pollTimer = null;
     let roundData = null;
     let serverOffset = 0;
 
@@ -2523,8 +2616,11 @@ function renderMiniAppHtml(env) {
       );
     };
 
-    async function refreshState(opts) {
-      const lite = opts && opts.lite === true;
+            async function refreshState(lite = true, silent = false) {
+      if (isRefreshing) return;
+      if (silent && typeof document !== "undefined" && document.hidden) return;
+      isRefreshing = true;
+
       try {
         const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
         const endpoint = lite ? "/api/state?lite=1" : "/api/state";
@@ -2538,10 +2634,45 @@ function renderMiniAppHtml(env) {
 
         if (data.user) {
           document.getElementById("balance-view").textContent = "Saldo: " + Number(data.user.balance).toFixed(2);
-          if (typeof data.user.referral_earnings === "number") {
+          if (data.user.referrals) {
+            const r = data.user.referrals;
             document.getElementById("ref-earnings-view").textContent =
-              "Ganancias por referidos: " + Number(data.user.referral_earnings).toFixed(2);
+              "Ganancias totales por referidos: " + Number(r.total_earnings || 0).toFixed(2);
+            document.getElementById("ref-l1-count").textContent = String(r.l1_count ?? 0);
+            document.getElementById("ref-l2-count").textContent = String(r.l2_count ?? 0);
+            document.getElementById("ref-l1-earnings").textContent = Number(r.l1_earnings || 0).toFixed(2);
+            document.getElementById("ref-l2-earnings").textContent = Number(r.l2_earnings || 0).toFixed(2);
+          } else if (typeof data.user.referral_earnings === "number") {
+            document.getElementById("ref-earnings-view").textContent =
+              "Ganancias totales por referidos: " + Number(data.user.referral_earnings).toFixed(2);
           }
+
+          const gainBanner = document.getElementById("round-gain-banner");
+          const gainMain = document.getElementById("round-gain-main");
+          const gainSub = document.getElementById("round-gain-sub");
+          const lrs = data.user.last_round_summary;
+
+          if (gainBanner && lrs && Number(lrs.net_added) > 0) {
+            const addedStr = "+" + Number(lrs.net_added).toFixed(2);
+            const parts = [];
+            if (Number(lrs.won_amount) > 0) {
+              parts.push("Premios: +" + Number(lrs.won_amount).toFixed(2));
+            }
+            if (Number(lrs.ref_amount) > 0) {
+              parts.push("Referidos: +" + Number(lrs.ref_amount).toFixed(2));
+            }
+            gainMain.innerHTML = "🎉 <strong>" + addedStr + "</strong> sumados a tu saldo en la <strong>Ronda #" + lrs.round_number + "</strong>";
+            gainSub.textContent = parts.join(" · ");
+            gainBanner.style.display = "block";
+
+            if (shownSettledRoundId !== null && shownSettledRoundId !== lrs.round_id) {
+              setBetFeedback("🎉 Ronda #" + lrs.round_number + " liquidada: " + addedStr + " a tu saldo", "#86efac", 5000);
+            }
+            shownSettledRoundId = lrs.round_id;
+          } else if (gainBanner) {
+            gainBanner.style.display = "none";
+          }
+
           if (!lite && typeof data.user.remaining_24h === "number") {
             document.getElementById("limit-24h-info").textContent =
               "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
@@ -2581,7 +2712,11 @@ function renderMiniAppHtml(env) {
           }).join(" ");
         }
         updateClock();
-      } catch (e) {}
+      } catch (e) {
+        if (!silent) console.error("Error refrescando estado:", e);
+      } finally {
+        isRefreshing = false;
+      }
     }
 
     function updateClock() {
@@ -2606,7 +2741,7 @@ function renderMiniAppHtml(env) {
       }
     }
 
-    document.getElementById("btn-place-bet").onclick = async function () {
+        document.getElementById("btn-place-bet").onclick = async function () {
       const amount = parseNum(document.getElementById("bet-amount").value);
       setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
       try {
@@ -2626,7 +2761,7 @@ function renderMiniAppHtml(env) {
           "#86efac",
           3500
         );
-        await refreshState();
+        await refreshState(true, false);
       } catch (e) {
         setBetFeedback("Error de red", "#fca5a5", 4500);
       }
@@ -2653,7 +2788,7 @@ function renderMiniAppHtml(env) {
           4500
         );
         document.getElementById("dep-ref").value = "";
-        await refreshState();
+        await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
@@ -2682,16 +2817,22 @@ function renderMiniAppHtml(env) {
         );
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
-        await refreshState();
+        await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Error de red", "#fca5a5", 5500);
       }
     };
 
-    renderOptions();
-    refreshState({ lite: false });
+        renderOptions();
+    refreshState(false, false);
     setInterval(updateClock, 1000);
-    setInterval(function () { refreshState({ lite: true }); }, 15000);
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(function () { refreshState(true, true); }, 25000);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        refreshState(true, true);
+      }
+    });
   </script>
 </body>
 </html>`;
