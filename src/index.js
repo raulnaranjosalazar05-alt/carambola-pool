@@ -181,10 +181,10 @@ export default {
 
             let deposits = [];
             let withdrawals = [];
-            let used24h = 0;
+            const used24h = await getWithdrawn24h(env.DB_LEDGER, uid, now);
 
-                       if (!liteMode) {
-              const [myDeposits, myWithdrawals, withdrawnSum] = await Promise.all([
+            if (!liteMode) {
+              const [myDeposits, myWithdrawals] = await Promise.all([
                 env.DB_LEDGER.prepare(
                   `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 15`
                 )
@@ -195,11 +195,9 @@ export default {
                 )
                   .bind(uid)
                   .all(),
-                getWithdrawn24h(env.DB_LEDGER, uid, now),
               ]);
               deposits = myDeposits.results || [];
               withdrawals = myWithdrawals.results || [];
-              used24h = withdrawnSum;
             }
 
             const l1Earnings = round2(u.ref_l1_earnings);
@@ -2036,8 +2034,8 @@ async function publishRoundResultToChannel(env, data) {
     `©️ <b>Resultado Oficial — Ronda #${escapeHtml(String(data?.roundNumber ?? ""))}</b>\n\n` +
     `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
     `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
-    `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}\n` +
-    
+    `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
+
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
     await notifyAdmins(env.BOT_TOKEN, {
@@ -2157,7 +2155,7 @@ async function handleTelegramUpdate(update, env) {
     const welcomeText =
     `©️ <b>Carambola Pool</b> · ¡Qué alegría saludarte, ${escapeHtml(firstName)}!\n\n` +
     `⚡️ La tasa fija es de <b>1.9x</b> porque el <b>0.10</b> restante está destinado a los porcentajes de referidos.\n\n` +
-    `💡 Juega siempre con calma y responsabilidad, arriesga solo lo que estés dispuesto a perder.\n\n` +
+    `💡 Juega siempre con calma y responsabilidad, arriesga solo lo que estés dispuesto a perder.\n\n` ;
     
   await sendTelegramMessage(env.BOT_TOKEN, {
     chat_id: chatId,
@@ -2377,7 +2375,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method"Mín. 5 - Máx. 50 | 24h: 150 • Red: USDT BEP20</div>
+      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 • Red: USDT BEP20</div>
       <p id="limit-24h-info">Disponible en 24h: 150.00 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5.00 a 50.00)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
@@ -2765,10 +2763,14 @@ function renderMiniAppHtml(env) {
           gainBanner.style.display = "none";
         }
 
-        if (!lite && typeof data.user.remaining_24h === "number") {
-          document.getElementById("limit-24h-info").textContent =
-            "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
+          if (typeof data.user.remaining_24h === "number") {
+          const limEl = document.getElementById("limit-24h-info");
+          if (limEl) {
+            limEl.textContent =
+              "Disponible en 24h: " + Number(data.user.remaining_24h).toFixed(2) + " USDT BEP20";
+          }
         }
+
         const betsBox = document.getElementById("my-bets");
         if (!data.user.round_bets || data.user.round_bets.length === 0) {
           betsBox.textContent = "Ninguna aún";
@@ -2803,7 +2805,7 @@ function renderMiniAppHtml(env) {
             }
           }
 
-          if (wdrBox) {
+                    if (wdrBox) {
             if (wdrs.length === 0) {
               wdrBox.textContent = "Sin retiros recientes.";
             } else {
