@@ -532,7 +532,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
   const trimmed = String(text || "").trim();
   const lower = trimmed.toLowerCase();
 
-  if (lower === "/casa" || lower === "/ganancia") {
+  if (lower === "/casa") {
     const s = await getHouseProfitSummary(env);
     const bnbBal = await getHotWalletBnbBalance(env);
     const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
@@ -556,7 +556,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     return true;
   }
 
-  if (lower === "/retiro" || lower.startsWith("/retiro ")) {
+  if (lower === "/retiro") {
     try {
       const res = await sweepHouseProfitToColdWallet(env, "admin_cmd");
 
@@ -593,6 +593,132 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
   }
 
   return false;
+}
+
+async function deleteIncomingMessageQuietly(botToken, chatId, messageId) {
+  if (!botToken || !chatId || !messageId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+    });
+  } catch {}
+}
+
+function sanitizeDisplayName(rawName) {
+  const cleaned = String(rawName ?? "")
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .trim();
+  return cleaned || "Jugador";
+}
+
+async function handleTelegramUpdate(update, env) {
+  const msg = update?.message;
+  if (!msg || !msg.from) return;
+
+  const chatId = msg.chat?.id;
+  const user = msg.from;
+  const telegramId = Number(user.id);
+  if (!chatId || !telegramId) return;
+
+  const isAdmin = ADMIN_TELEGRAM_IDS.has(telegramId);
+  const rawText = typeof msg.text === "string" ? msg.text.trim() : "";
+  const lowerText = rawText.toLowerCase();
+  const isStartCommand = lowerText === "/start" || lowerText.startsWith("/start ");
+  const isAllowedAdminCommand =
+    isAdmin && (isStartCommand || lowerText === "/casa" || lowerText === "/retiro");
+
+  // Borrar cualquier mensaje entrante para mantener limpio el chat del bot
+  await deleteIncomingMessageQuietly(env.BOT_TOKEN, chatId, msg.message_id);
+
+  // Bloquear cualquier cosa que no sea /start para usuarios,
+  // y cualquier cosa distinta a /start, /casa o /retiro para administradores
+  if (!rawText || (!isAdmin && !isStartCommand) || (isAdmin && !isAllowedAdminCommand)) {
+    return;
+  }
+
+  if (isAdmin && (lowerText === "/casa" || lowerText === "/retiro")) {
+    await handleAdminHouseCommand(chatId, telegramId, lowerText, env);
+    return;
+  }
+
+  const username = typeof user.username === "string" && user.username.trim() ? user.username.trim() : null;
+  const firstName = sanitizeDisplayName(user.first_name);
+
+  const parts = rawText.split(/\s+/);
+  let refL1 = null;
+  if (parts.length > 1) {
+    const rawRef = parts[1].replace(/^ref_/i, "");
+    const candidate = Number(rawRef);
+    if (Number.isInteger(candidate) && candidate > 0 && candidate !== telegramId) {
+      refL1 = candidate;
+    }
+  }
+
+  const now = Date.now();
+  let existingUser = null;
+  let refL2 = null;
+
+  if (refL1) {
+    const rows = await env.DB_CORE.prepare(
+      `SELECT telegram_id, referrer_l1 FROM users WHERE telegram_id IN (?, ?)`
+    )
+      .bind(telegramId, refL1)
+      .all();
+
+    for (const row of rows.results || []) {
+      if (Number(row.telegram_id) === telegramId) existingUser = row;
+      if (Number(row.telegram_id) === refL1) refL2 = row.referrer_l1 || null;
+    }
+
+    const l1Exists = (rows.results || []).some((r) => Number(r.telegram_id) === refL1);
+    if (!l1Exists) {
+      refL1 = null;
+      refL2 = null;
+    }
+  } else {
+    existingUser = await env.DB_CORE.prepare(
+      `SELECT telegram_id FROM users WHERE telegram_id = ?`
+    )
+      .bind(telegramId)
+      .first();
+  }
+
+  if (!existingUser) {
+    await env.DB_CORE.prepare(
+      `INSERT OR IGNORE INTO users
+        (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'active', ?, ?)`
+    )
+      .bind(telegramId, username, firstName, refL1, refL2, now, now)
+      .run();
+  } else {
+    await env.DB_CORE.prepare(
+      `UPDATE users SET username = COALESCE(?, username), first_name = ?, updated_at = ?
+       WHERE telegram_id = ?`
+    )
+      .bind(username, firstName, now, telegramId)
+      .run();
+  }
+
+  const resultsChannel = getChannelTarget(env);
+  const welcomeText =
+    `©️ <b>Carambola Pool</b> · ¡Bienvenido ${escapeHtml(firstName)}!\n\n` +
+    `🔐 Cada ronda se resuelve mediante mecanismos de aleatoriedad y criptografía.\n\n` +
+    `⚡️ La tasa fija es de <b>1.9x</b> porque el <b>0.10x</b> restante está destinado a las comisiones de referidos.\n\n` +
+    `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
+
+  await sendTelegramMessage(env.BOT_TOKEN, {
+    chat_id: chatId,
+    text: welcomeText,
+    parse_mode: "HTML",
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🌐 Canal Oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
+      ],
+    },
+  });
 }
 
 /* ==================== TOTALES POR OPCIÓN EN RONDA ==================== */
@@ -2027,11 +2153,11 @@ async function publishRoundResultToChannel(env, data) {
       ? getSizeFromNumber(n)
       : "small";
 
-  const colorLabel = resolvedColor === "blue" ? "🔵 Azul" : "🔴 Rojo";
-  const sizeLabel = resolvedSize === "big" ? "🔺️ Grande (5–9)" : "🔻 Pequeño (0–4)";
+  const colorLabel = resolvedColor === "blue" ? "🔵 Azul (1•3•5•7•9)" : "🔴 Rojo (0•2•4•6•8)";
+  const sizeLabel = resolvedSize === "big" ? "🔼 Grande (5–9)" : "🔽 Pequeño (0–4)";
 
   const text =
-    `©️ <b>Resultado Oficial — Ronda #${escapeHtml(String(data?.roundNumber ?? ""))}</b>\n\n` +
+    `©️ <b>Resultado oficial — Ronda #${escapeHtml(String(data?.roundNumber ?? ""))}</b>\n\n` +
     `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
     `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
     `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
@@ -2280,8 +2406,8 @@ function renderMiniAppHtml(env) {
       left: 0;
       right: 0;
       bottom: 0;
-      background: #101827;
-      border-top: 1px solid #263554;
+      background: #090d16;
+      border-top: 1px solid #334873;
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 6px;
@@ -2291,7 +2417,7 @@ function renderMiniAppHtml(env) {
     .nav-btn {
       background: transparent;
       border: 1px solid transparent;
-      color: #94a3b8;
+      color: #cbd5e1;
       font-size: 11px;
       font-weight: 600;
       padding: 6px 4px;
@@ -2304,10 +2430,15 @@ function renderMiniAppHtml(env) {
       transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
     .nav-btn.active {
-      background: #1d2d4a;
-      border-color: #3b82f6;
-      color: #f8fafc;
+      background: #2563eb;
+      border-color: #60a5fa;
+      color: #ffffff;
       font-weight: 700;
+    }
+    .nav-ico {
+      font-size: 20px;
+      line-height: 1.1;
+      display: block;
     }
 
     .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
@@ -2340,7 +2471,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="options-container" class="grid-opts"></div>
-    <p class="disclaimer">* Mercados independientes: Color (🔴 Rojo / 🔵 Azul) | Tamaño (🔻 Pequeño / 🔺️ Grande). Pago neto 190% (1.90x).</p>
+    <p class="disclaimer">Mercados independientes [190%]<br>Color (🔴 Rojo / 🔵 Azul)<br>Tamaño (🔽 Pequeño / 🔼 Grande)</p>
 
     <p>Monto de apuesta (mín. 0.10):</p>
     <input id="bet-amount" type="text" inputmode="decimal" value="0.10" style="margin-bottom:4px;" />
@@ -2436,11 +2567,11 @@ function renderMiniAppHtml(env) {
     </div>
   </div>
 
-  <nav class="bottom-nav">
-    <button type="button" class="nav-btn active" data-sec="sec-play">©️<span>Jugar</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-wallet">💲<span>Billetera</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-refs">👥<span>Referidos</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-results">®️<span>Resultados</span></button>
+    <nav class="bottom-nav">
+    <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Jugar</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
   </nav>
 
   <script>
@@ -2554,8 +2685,8 @@ function renderMiniAppHtml(env) {
         { val: "blue", label: "🔵 Azul (1•3•5•7•9)", fixedPct: "190%" }
       ],
       size: [
-        { val: "small", label: "🔻 Pequeño (0–4)", fixedPct: "190%" },
-        { val: "big", label: "🔺️ Grande (5–9)", fixedPct: "190%" }
+        { val: "small", label: "🔽 Pequeño (0–4)", fixedPct: "190%" },
+        { val: "big", label: "🔼 Grande (5–9)", fixedPct: "190%" }
       ]
     };
 
@@ -2857,7 +2988,6 @@ function renderMiniAppHtml(env) {
             }
           }
         }
-      }
 
       updateClock();
 
