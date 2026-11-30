@@ -715,7 +715,7 @@ async function handleTelegramUpdate(update, env) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "🌐 Canal Oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
+        [{ text: "🌐 Canal oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` }],
       ],
     },
   });
@@ -2331,7 +2331,7 @@ function renderMiniAppHtml(env) {
       font-weight: 700;
     }
     .nav-ico {
-      font-size: 20px;
+      font-size: 19px;
       line-height: 1.1;
       display: block;
     }
@@ -2477,7 +2477,7 @@ function renderMiniAppHtml(env) {
 
     const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
     document.getElementById("tg-user").textContent = u
-      ? "Jugador: " + (u.first_name || "") + " (🆔️ " + u.id + ")"
+      ? "👤 Jugador: " + (u.first_name || "") + " (🆔️ " + u.id + ")"
       : "Ábrelo desde @CarambolaPool_bot";
 
     if (u && u.id) {
@@ -2868,18 +2868,17 @@ function renderMiniAppHtml(env) {
               const colLabel = formatColorEs(col);
               const sz = sizeFromWinNum(r.winning_number, r.winning_size);
               const szLabel = formatSizeEs(sz);
-              const vol = Number(r.total_volume || 0).toFixed(2);
               return (
-                '<div style="padding:6px 0;border-bottom:1px solid #1e2d48;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                "<div>" +
-                "<strong>Ronda #" + r.round_number + "</strong> · " +
-                '<span class="pill"><span class="dot ' + colorDotClass(col) + '"></span>' + colLabel + "</span>" +
-                '<span class="pill">' + szLabel + " (" + r.winning_number + ")</span>" +
+                '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;">' +
+                '<strong style="font-size:12px;white-space:nowrap;">Ronda #' + r.round_number + "</strong>" +
+                '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;">' +
+                '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;font-weight:700;">' + r.winning_number + "</span>" +
+                '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;"><span class="dot ' + colorDotClass(col) + '"></span>' + colLabel + "</span>" +
+                '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;">' + szLabel + "</span>" +
                 "</div>" +
-                '<div style="font-size:12px;color:#94a3b8;">Vol: ' + vol + "</div>" +
                 "</div>"
               );
-              }).join("");
+            }).join("");
             }
           }
         }
@@ -2914,7 +2913,7 @@ function renderMiniAppHtml(env) {
         badge.className = "badge locked";
         btn.disabled = true;
       } else {
-        badge.textContent = "● Apuestas Abiertas";
+        badge.textContent = "🟢 Apuestas abiertas";
         badge.className = "badge";
         btn.disabled = false;
       }
