@@ -960,7 +960,7 @@ async function handleAutoWithdraw(request, env) {
     .run();
 
   if ((debitRes?.meta?.changes ?? 0) === 0) {
-    return jsonResponse({ ok: false, error: "Saldo insuficiente o cuenta inactiva" }, 400);
+    return jsonResponse({ ok: false, error: "Saldo insuficiente" }, 400);
   }
 
   // 2) Reservar cupo en withdrawals con estado 'pending' para bloquear carreras en 24h
@@ -1495,7 +1495,7 @@ async function handlePlaceBet(request, env) {
     .run();
 
   if ((debitRes?.meta?.changes ?? 0) === 0) {
-    return jsonResponse({ ok: false, error: "Saldo insuficiente o cuenta inactiva" }, 400);
+    return jsonResponse({ ok: false, error: "Saldo insuficiente" }, 400);
   }
 
   const betId = `BET_${round.round_number}_${telegramId}_${now}_${crypto.randomUUID().slice(0, 6)}`;
@@ -2486,7 +2486,7 @@ function renderMiniAppHtml(env) {
   </div>
 
     <nav class="bottom-nav">
-    <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Jugar</span></button>
+    <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Casa</span></button>
     <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
     <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
     <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
@@ -2577,6 +2577,16 @@ function renderMiniAppHtml(env) {
         setBetFeedback("", "#cbd5e1", 0);
         setWalletFeedback("", "#cbd5e1", 0);
         setRefFeedback("", "#cbd5e1", 0);
+
+        if (target !== "sec-wallet") {
+          const depRefEl = document.getElementById("dep-ref");
+          const wdrAmtEl = document.getElementById("wdr-amount");
+          const wdrDestEl = document.getElementById("wdr-dest");
+          if (depRefEl) depRefEl.value = "";
+          if (wdrAmtEl) wdrAmtEl.value = "";
+          if (wdrDestEl) wdrDestEl.value = "";
+        }
+
         if (target === "sec-wallet") {
           refreshState(false, false);
         }
@@ -2920,16 +2930,31 @@ function renderMiniAppHtml(env) {
   return refreshInFlight;
 }
 
+   const ROUND_SECONDS = 180;
+
     function updateClock() {
       const btn = document.getElementById("btn-place-bet");
       const badge = document.getElementById("status-badge");
       if (!roundData) return;
+
       const estNow = Date.now() + serverOffset;
-      const secsLeft = Math.max(0, Math.floor((roundData.settle_at - estNow) / 1000));
-      const isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
+      let secsLeft = Math.floor((roundData.settle_at - estNow) / 1000);
+      let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
+
+      if (secsLeft <= 0) {
+        const elapsedAfterSettle = Math.max(0, estNow - roundData.settle_at);
+        const intoNextCycleMs = elapsedAfterSettle % (ROUND_SECONDS * 1000);
+        secsLeft = ROUND_SECONDS - Math.floor(intoNextCycleMs / 1000);
+        if (secsLeft <= 0) secsLeft = ROUND_SECONDS;
+        isLocked = false;
+
+        if (!isRefreshing) {
+          refreshState(true, true);
+        }
+      }
 
       document.getElementById("round-info").textContent =
-        "Ronda #" + roundData.round_number + " · " + (isLocked ? "BLOQUEADA" : "ABIERTA") + " · Cierre en " + secsLeft + "s";
+        "🌀 Ronda #" + roundData.round_number + " · ⏳️ Cierra en " + secsLeft + "s";
 
       if (isLocked) {
         badge.textContent = "🛑 Apuestas bloqueadas (10s)";
@@ -2941,7 +2966,7 @@ function renderMiniAppHtml(env) {
         btn.disabled = false;
       }
     }
-
+    
         document.getElementById("btn-place-bet").onclick = async function () {
       const amount = parseNum(document.getElementById("bet-amount").value);
       setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
