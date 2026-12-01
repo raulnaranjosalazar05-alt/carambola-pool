@@ -46,6 +46,12 @@ const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
 
 // Conteo de rondas desde cero (1, 2...)
 const START_ROUND_NUMBER = 1;
+const ROUND_RESET_AFTER = 240; // Ronda 241 -> #1, 242 -> #2...
+
+function formatDisplayRoundNumber(rawRoundNumber) {
+  const n = Number(rawRoundNumber) || 0;
+  return n > ROUND_RESET_AFTER ? n - ROUND_RESET_AFTER : n;
+}
 
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
 const COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3";
@@ -109,18 +115,18 @@ export default {
           : await getRoundPoolTotals(env.DB_BETS, round.round_id);
       const recentResults = publicData.recent;
 
-      let userState = null;
+       let userState = null;
+      let lastRoundSummary = null;
       const initDataHeader = request.headers.get("X-Telegram-Init-Data");
       if (initDataHeader && env.BOT_TOKEN) {
         const verified = await verifyTelegramInitData(initDataHeader, env.BOT_TOKEN);
         if (verified?.user?.id) {
           const uid = verified.user.id;
-                    const lastSettledRound = await env.DB_BETS.prepare(
+          const lastSettledRound = await env.DB_BETS.prepare(
             `SELECT round_id, round_number, winning_number, winning_color, winning_size, settled_at
              FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 1`
           ).first();
 
-          let lastRoundSummary = null;
           if (lastSettledRound) {
             const [wonRow, refRow] = await Promise.all([
               env.DB_BETS.prepare(
@@ -153,6 +159,7 @@ export default {
               settled_at: lastSettledRound.settled_at,
             };
           }
+
             const u = await env.DB_CORE.prepare(
             `SELECT telegram_id, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings
              FROM users WHERE telegram_id = ?`
@@ -229,15 +236,30 @@ export default {
         }
       }
 
-        return jsonResponse({
+      const displayRound = {
+        ...round,
+        round_number: formatDisplayRoundNumber(round.round_number),
+      };
+
+      const formattedRecent = recentResults.map((r) => ({
+        ...r,
+        round_number: formatDisplayRoundNumber(r.round_number),
+      }));
+
+      if (lastRoundSummary) {
+        lastRoundSummary.round_number = formatDisplayRoundNumber(lastRoundSummary.round_number);
+      }
+
+      return jsonResponse({
         ok: true,
         server_time: now,
-        round,
+        round: displayRound,
         pool_totals: poolTotals,
-        recent: recentResults,
+        recent: formattedRecent,
         user: userState,
       });
     }
+
     if (request.method === "POST" && url.pathname === "/api/bet") {
       return await handlePlaceBet(request, env);
     }
@@ -2156,11 +2178,12 @@ async function publishRoundResultToChannel(env, data) {
   const colorLabel = resolvedColor === "blue" ? "🔵 Azul (1•3•5•7•9)" : "🔴 Rojo (0•2•4•6•8)";
   const sizeLabel = resolvedSize === "big" ? "🔼 Grande (5–9)" : "🔽 Pequeño (0–4)";
 
-  const text =
-    `©️ <b>Resultado oficial — Ronda #${escapeHtml(String(data?.roundNumber ?? ""))}</b>\n\n` +
-    `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
-    `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
-    `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
+  const displayRoundNumber = formatDisplayRoundNumber(data?.roundNumber);
+const text =
+  `©️ <b>Resultado oficial — Ronda #${escapeHtml(String(displayRoundNumber))}</b>\n\n` +
+  `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
+  `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
+  `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
 
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
@@ -2869,9 +2892,9 @@ function renderMiniAppHtml(env) {
               const sz = sizeFromWinNum(r.winning_number, r.winning_size);
               const szLabel = formatSizeEs(sz);
               return (
-                '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;">' +
-                '<strong style="font-size:12px;white-space:nowrap;">Ronda #' + r.round_number + "</strong>" +
-                '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;">' +
+                '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;display:flex;align-items:center;justify-content:flex-start;gap:10px;font-size:12px;">' +
+                '<strong style="font-size:12px;white-space:nowrap;min-width:74px;">Ronda #' + r.round_number + "</strong>" +
+                '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">' +
                 '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;font-weight:700;">' + r.winning_number + "</span>" +
                 '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;"><span class="dot ' + colorDotClass(col) + '"></span>' + colLabel + "</span>" +
                 '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;">' + szLabel + "</span>" +
@@ -2879,9 +2902,9 @@ function renderMiniAppHtml(env) {
                 "</div>"
               );
             }).join("");
-            }
           }
         }
+      }
 
       updateClock();
 
