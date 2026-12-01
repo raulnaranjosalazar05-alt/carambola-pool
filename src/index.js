@@ -2231,8 +2231,8 @@ async function publishRoundResultToChannel(env, data) {
 
   const displayRoundNumber = formatDisplayRoundNumber(data?.roundNumber);
 const text =
-  `©️ <b>Resultado oficial</b>\n` +
-  `🌀 <b>Ronda #${escapeHtml(String(displayRoundNumber))}</b>\n` +
+  `®️ <b>Resultado oficial</b>\n` +
+  `⏺️ <b>Ronda #${escapeHtml(String(displayRoundNumber))}</b>\n` +
   `#️⃣ <b>Número de referencia:</b> <code>${escapeHtml(String(Number.isFinite(n) ? n : "-"))}</code>\n` +
   `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
   `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
@@ -2406,7 +2406,7 @@ function renderMiniAppHtml(env) {
       font-weight: 700;
     }
     .nav-ico {
-      font-size: 18px;
+      font-size: 15px;
       line-height: 1.1;
       display: block;
     }
@@ -2681,9 +2681,10 @@ function renderMiniAppHtml(env) {
       return n <= 4 ? "small" : "big";
     }
 
-    function formatSizeEs(s) {
-      return s === "big" ? "Grande" : "Pequeño";
+      function formatSizeEs(s) {
+      return s === "big" ? "🔼 Grande" : "🔽 Pequeño";
     }
+
 
     function colorFromWinNum(winNum, winningColor) {
       if (winningColor === "red" || winningColor === "blue") return winningColor;
@@ -2821,21 +2822,67 @@ function renderMiniAppHtml(env) {
       );
     };
 
-      async function refreshState(lite = true, silent = false) {
+let hasServerOffsetSample = false;
+let lastKnownRoundNumber = null;
+let settlePollTimer = null;
+let settlePollAttempts = 0;
+
+function stopSettleBurst() {
+  if (settlePollTimer) {
+    clearInterval(settlePollTimer);
+    settlePollTimer = null;
+  }
+  settlePollAttempts = 0;
+}
+
+function startSettleBurst() {
+  if (settlePollTimer) return;
+  settlePollAttempts = 0;
+  settlePollTimer = setInterval(function () {
+    settlePollAttempts += 1;
+    if (settlePollAttempts > 14) {
+      stopSettleBurst();
+      return;
+    }
+    if (!isRefreshing) {
+      refreshState(false, true);
+    }
+  }, 800);
+}
+
+async function refreshState(lite = true, silent = false) {
   if (silent && typeof document !== "undefined" && document.hidden) return;
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {
     isRefreshing = true;
     try {
+      const tBefore = Date.now();
       const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
       const endpoint = lite ? "/api/state?lite=1" : "/api/state";
       const res = await fetch(endpoint, { headers: headers });
+      const tAfter = Date.now();
       const data = await res.json();
       if (!data.ok) return;
 
-      serverOffset = data.server_time - Date.now();
+      const midClientTime = Math.round((tBefore + tAfter) / 2);
+      const rawOffset = Number(data.server_time) - midClientTime;
+      if (!hasServerOffsetSample) {
+        serverOffset = rawOffset;
+        hasServerOffsetSample = true;
+      } else {
+        serverOffset = Math.round(serverOffset * 0.7 + rawOffset * 0.3);
+      }
+
+      const prevRoundNum = lastKnownRoundNumber;
       roundData = data.round;
+      if (roundData && typeof roundData.round_number !== "undefined") {
+        lastKnownRoundNumber = roundData.round_number;
+        if (prevRoundNum !== null && prevRoundNum !== roundData.round_number) {
+          stopSettleBurst();
+        }
+      }
+
       renderOptions();
 
       const recentBox = document.getElementById("recent-list");
@@ -2904,7 +2951,7 @@ function renderMiniAppHtml(env) {
           gainBanner.style.display = "none";
         }
 
-          if (typeof data.user.remaining_24h === "number") {
+        if (typeof data.user.remaining_24h === "number") {
           const limEl = document.getElementById("limit-24h-info");
           if (limEl) {
             limEl.textContent =
@@ -2921,7 +2968,7 @@ function renderMiniAppHtml(env) {
           }).join(" ");
         }
 
-         if (!lite) {
+        if (!lite) {
           const depBox = document.getElementById("deposits-list");
           const wdrBox = document.getElementById("withdrawals-list");
           const deps = data.user.deposits || [];
@@ -2946,7 +2993,7 @@ function renderMiniAppHtml(env) {
             }
           }
 
-            if (wdrBox) {
+          if (wdrBox) {
             if (wdrs.length === 0) {
               wdrBox.textContent = "Sin retiros recientes.";
             } else {
@@ -2971,10 +3018,9 @@ function renderMiniAppHtml(env) {
           }
         }
       }
+
       updateClock();
-
     } catch (e) {
-
       if (!silent) console.error("Error refrescando estado:", e);
     } finally {
       isRefreshing = false;
@@ -2986,7 +3032,6 @@ function renderMiniAppHtml(env) {
 }
 
 const ROUND_SECONDS = 180;
-let postSettleRetryTimer = null;
 
 function updateClock() {
   const btn = document.getElementById("btn-place-bet");
@@ -3004,20 +3049,13 @@ function updateClock() {
     if (secsLeft <= 0) secsLeft = ROUND_SECONDS;
     isLocked = false;
 
+    startSettleBurst();
     if (!isRefreshing) {
-      refreshState(true, true);
-      if (!postSettleRetryTimer) {
-        postSettleRetryTimer = setTimeout(function () {
-          postSettleRetryTimer = null;
-          if (!isRefreshing) {
-            refreshState(false, true);
-          }
-        }, 1500);
-      }
+      refreshState(false, true);
     }
   }
 
-    document.getElementById("round-info").textContent =
+  document.getElementById("round-info").textContent =
     "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s";
 
   if (isLocked) {
