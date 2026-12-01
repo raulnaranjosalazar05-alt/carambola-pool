@@ -81,14 +81,14 @@ export default {
       });
     }
 
-    if (request.method === "GET" && url.pathname === "/api/state") {
+      if (request.method === "GET" && url.pathname === "/api/state") {
       const now = Date.now();
       let round = await getActiveRound(env.DB_BETS);
       if (!round) {
         round = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, now);
       }
 
-      if (round && now >= round.settle_at && round.status !== "settled") {
+      if (round && now >= round.lock_at && round.status !== "settled") {
         ctx.waitUntil(processRoundLifecycle(env, false));
       }
 
@@ -1683,54 +1683,43 @@ async function processRoundLifecycle(env, allowTimers) {
     return { action: "opened", round_number: round.round_number };
   }
 
-  if (now >= round.settle_at) {
-    await settleRound(round, env);
-    const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
-    return { action: "settled_and_opened", settled: round.round_number, next: nextRound.round_number };
-  }
-
-  if (round.status === "open" && now >= round.lock_at) {
-    await env.DB_BETS.prepare(
-      `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
-    )
-      .bind(round.round_id)
-      .run();
-
-    if (allowTimers) {
-      const msToSettle = Math.max(0, round.settle_at - Date.now());
-      if (msToSettle <= 15_000) {
-        await sleep(msToSettle);
-        const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
-          .bind(round.round_id)
-          .first();
-        if (fresh && fresh.status !== "settled") {
-          await settleRound(fresh, env);
-          await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
-        }
-      }
+  // Calcular y liquidar durante la ventana de bloqueo (últimos 10s antes de settle_at)
+  if (now >= round.lock_at && round.status !== "settled") {
+    if (round.status === "open") {
+      await env.DB_BETS.prepare(
+        `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+      )
+        .bind(round.round_id)
+        .run();
     }
-    return { action: "locked", round_number: round.round_number };
+
+    await settleRound(round, env);
+
+    if (now >= round.settle_at) {
+      const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
+      return {
+        action: "settled_in_lock_and_opened",
+        settled: round.round_number,
+        next: nextRound.round_number,
+      };
+    }
+
+    return { action: "settled_during_lock", round_number: round.round_number };
   }
 
   const msToLock = round.lock_at - now;
   if (allowTimers && round.status === "open" && msToLock > 0 && msToLock <= 60_000) {
     await sleep(msToLock);
-    await env.DB_BETS.prepare(
-      `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
-    )
+    const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
       .bind(round.round_id)
-      .run();
-
-    const msToSettle = Math.max(0, round.settle_at - Date.now());
-    if (msToSettle <= 15_000) {
-      await sleep(msToSettle);
-      const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
-        .bind(round.round_id)
-        .first();
-      if (fresh && fresh.status !== "settled") {
-        await settleRound(fresh, env);
-        await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
-      }
+      .first();
+    if (fresh && fresh.status !== "settled") {
+      await env.DB_BETS.prepare(
+        `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+      )
+        .bind(fresh.round_id)
+        .run();
+      await settleRound(fresh, env);
     }
     return { action: "timed_lock_and_settle", round_number: round.round_number };
   }
@@ -2824,6 +2813,7 @@ function renderMiniAppHtml(env) {
 
 let hasServerOffsetSample = false;
 let lastKnownRoundNumber = null;
+let lastTopResultRound = null;
 let settlePollTimer = null;
 let settlePollAttempts = 0;
 
@@ -2840,14 +2830,14 @@ function startSettleBurst() {
   settlePollAttempts = 0;
   settlePollTimer = setInterval(function () {
     settlePollAttempts += 1;
-    if (settlePollAttempts > 14) {
+    if (settlePollAttempts > 28) {
       stopSettleBurst();
       return;
     }
     if (!isRefreshing) {
-      refreshState(false, true);
+      refreshState(true, true);
     }
-  }, 800);
+  }, 500);
 }
 
 async function refreshState(lite = true, silent = false) {
@@ -2860,7 +2850,7 @@ async function refreshState(lite = true, silent = false) {
       const tBefore = Date.now();
       const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
       const endpoint = lite ? "/api/state?lite=1" : "/api/state";
-      const res = await fetch(endpoint, { headers: headers });
+      const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
       const tAfter = Date.now();
       const data = await res.json();
       if (!data.ok) return;
@@ -2878,9 +2868,6 @@ async function refreshState(lite = true, silent = false) {
       roundData = data.round;
       if (roundData && typeof roundData.round_number !== "undefined") {
         lastKnownRoundNumber = roundData.round_number;
-        if (prevRoundNum !== null && prevRoundNum !== roundData.round_number) {
-          stopSettleBurst();
-        }
       }
 
       renderOptions();
@@ -2888,6 +2875,19 @@ async function refreshState(lite = true, silent = false) {
       const recentBox = document.getElementById("recent-list");
       if (recentBox) {
         const rows = Array.isArray(data.recent) ? data.recent : [];
+        const topRound = rows.length > 0 ? rows[0].round_number : null;
+
+        if (
+          topRound !== null &&
+          ((lastTopResultRound !== null && topRound !== lastTopResultRound) ||
+            (prevRoundNum !== null && roundData && prevRoundNum !== roundData.round_number))
+        ) {
+          stopSettleBurst();
+        }
+        if (topRound !== null) {
+          lastTopResultRound = topRound;
+        }
+
         if (rows.length === 0) {
           recentBox.textContent = "Aún no hay rondas liquidadas.";
         } else {
@@ -3039,19 +3039,23 @@ function updateClock() {
   if (!roundData) return;
 
   const estNow = Date.now() + serverOffset;
-  let secsLeft = Math.floor((roundData.settle_at - estNow) / 1000);
+  const remainingMs = roundData.settle_at - estNow;
+  let secsLeft;
   let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
 
-  if (secsLeft <= 0) {
-    const elapsedAfterSettle = Math.max(0, estNow - roundData.settle_at);
+  if (remainingMs > 0) {
+    secsLeft = Math.ceil(remainingMs / 1000);
+  } else {
+    const elapsedAfterSettle = Math.max(0, -remainingMs);
     const intoNextCycleMs = elapsedAfterSettle % (ROUND_SECONDS * 1000);
     secsLeft = ROUND_SECONDS - Math.floor(intoNextCycleMs / 1000);
     if (secsLeft <= 0) secsLeft = ROUND_SECONDS;
+    if (secsLeft > ROUND_SECONDS) secsLeft = ROUND_SECONDS;
     isLocked = false;
 
     startSettleBurst();
     if (!isRefreshing) {
-      refreshState(false, true);
+      refreshState(true, true);
     }
   }
 
