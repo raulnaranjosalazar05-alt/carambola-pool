@@ -2331,7 +2331,7 @@ function renderMiniAppHtml(env) {
       font-weight: 700;
     }
     .nav-ico {
-      font-size: 19px;
+      font-size: 18px;
       line-height: 1.1;
       display: block;
     }
