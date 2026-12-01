@@ -2525,8 +2525,8 @@ function renderMiniAppHtml(env) {
     <div id="recent-list">Cargando...</div>
     <div class="info-box" style="margin-top:12px;">
       <strong>Retornos netos de referencia:</strong><br/>
-      • <b>Color (Rojo / Azul):</b> 190% (1.90x)<br/>
-      • <b>Tamaño (Pequeño / Grande):</b> 190% (1.90x)
+      • <b>Color (🔴 Rojo / 🔵 Azul):</b> 190% (1.90x)<br/>
+      • <b>Tamaño (🔽 Pequeño / 🔼 Grande):</b> 190% (1.90x)
     </div>
   </div>
 
@@ -2855,11 +2855,15 @@ async function refreshState(lite = true, silent = false) {
       const data = await res.json();
       if (!data.ok) return;
 
+      const rttMs = Math.max(0, tAfter - tBefore);
       const midClientTime = Math.round((tBefore + tAfter) / 2);
       const rawOffset = Number(data.server_time) - midClientTime;
       if (!hasServerOffsetSample) {
         serverOffset = rawOffset;
         hasServerOffsetSample = true;
+      } else if (rttMs < 1200) {
+        // Si la respuesta llegó rápido, acercamos el offset con firmeza para evitar retrasos de segundos
+        serverOffset = Math.round(serverOffset * 0.25 + rawOffset * 0.75);
       } else {
         serverOffset = Math.round(serverOffset * 0.7 + rawOffset * 0.3);
       }
@@ -3155,9 +3159,9 @@ function updateClock() {
       }
     };
 
-        renderOptions();
+    renderOptions();
     refreshState(false, false);
-    setInterval(updateClock, 1000);
+    setInterval(updateClock, 250);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function () { refreshState(true, true); }, 25000);
     document.addEventListener("visibilitychange", function () {
