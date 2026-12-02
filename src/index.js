@@ -669,13 +669,16 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
   const trimmed = String(text || "").trim();
   const lower = trimmed.toLowerCase();
 
-  if (lower === "/casa") {
+    if (lower === "/casa") {
     const s = await getHouseProfitSummary(env);
     const bnbBal = await getHotWalletBnbBalance(env);
     const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
+    const testAddr = getAddressFromPrivateKey(1n);
     let hotAddr = "No configurada";
+    let keyLen = 0;
     if (env.BEP20_HOT_PRIVATE_KEY) {
       const ck = String(env.BEP20_HOT_PRIVATE_KEY).trim().replace(/^0x/i, "");
+      keyLen = ck.length;
       if (/^[a-fA-F0-9]{64}$/.test(ck)) {
         const pk = BigInt("0x" + ck);
         if (pk > 0n && pk < SECP_N) hotAddr = getAddressFromPrivateKey(pk);
@@ -692,6 +695,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
         `🔥 Wallet caliente: <code>${escapeHtml(hotAddr)}</code>`,
+        `🧪 Test 1n: <code>${escapeHtml(testAddr)}</code> (len=${keyLen})`,
         `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(8) + " BNB" : "Error/No disponible"}</b>`,
         `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
         "",
