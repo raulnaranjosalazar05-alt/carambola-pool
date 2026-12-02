@@ -272,12 +272,12 @@ export default {
             const l1Earnings = round2(u.ref_l1_earnings);
             const l2Earnings = round2(u.ref_l2_earnings);
             const totalRefEarnings = round2(u.referral_earnings);
-      const formattedLastRoundSummary = lastRoundSummary
-        ? {
-            ...lastRoundSummary,
-            round_number: formatDisplayRoundNumber(lastRoundSummary.round_number),
-          }
-        : null;
+            const formattedLastRoundSummary = lastRoundSummary
+              ? {
+                  ...lastRoundSummary,
+                  round_number: formatDisplayRoundNumber(lastRoundSummary.round_number),
+                }
+              : null;
 
             userState = {
               telegram_id: u.telegram_id,
@@ -313,10 +313,6 @@ export default {
         ...r,
         round_number: formatDisplayRoundNumber(r.round_number),
       }));
-
-      if (lastRoundSummary) {
-        lastRoundSummary.round_number = formatDisplayRoundNumber(lastRoundSummary.round_number);
-      }
 
       return jsonResponse({
         ok: true,
@@ -493,12 +489,11 @@ async function maybeSweepDailyHouseProfit(env) {
   const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
   const bnbBal = await getHotWalletBnbBalance(env);
 
-  if (bnbBal !== null && bnbBal < MIN_BNB_GAS_BUFFER) {
+    if (bnbBal === null || bnbBal < MIN_BNB_GAS_BUFFER) {
     await notifyAdmins(env.BOT_TOKEN, {
-      chat_id: undefined,
       text:
         `⛽ <b>Aviso de Gas (BNB)</b>\n\n` +
-        `La wallet caliente tiene <b>${bnbBal.toFixed(6)} BNB</b> (por debajo del margen de <b>${MIN_BNB_GAS_BUFFER} BNB</b>).\n` +
+        `La wallet caliente tiene <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "saldo no disponible"}</b> (margen mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>).\n` +
         `Ganancia pendiente de envío: <b>${summary.availableProfit.toFixed(2)} ${escapeHtml(WALLET_METHOD)}</b>.\n` +
         `Recarga BNB para completar el envío diario a <code>${escapeHtml(coldDest)}</code>.`,
       parse_mode: "HTML",
@@ -1099,7 +1094,7 @@ async function handleAutoWithdraw(request, env) {
     .bind(withdrawalId, telegramId, amount, WALLET_METHOD, destination, now)
     .run();
 
-  const usedAfterInsert = await getWithdrawn24h(env.DB_LEDGER, telegramId, now);
+    const usedAfterInsert = await getWithdrawn24h(env.DB_LEDGER, telegramId, now);
   if (round2(usedAfterInsert) > DAILY_WITHDRAW_LIMIT_24H) {
     await env.DB_LEDGER.prepare(`DELETE FROM withdrawals WHERE withdrawal_id = ?`)
       .bind(withdrawalId)
@@ -1755,12 +1750,19 @@ async function handlePlaceBet(request, env) {
       balance: balanceAfter,
     });
     
-    } catch (err) {
+        } catch (err) {
     const refundAt = Date.now();
     await env.DB_BETS.prepare(
       `UPDATE bets SET status = 'cancelled', settled_at = ? WHERE bet_id = ? AND status = 'pending'`
     )
       .bind(refundAt, betId)
+      .run()
+      .catch(() => {});
+
+    await env.DB_CORE.prepare(
+      `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+    )
+      .bind(amount, refundAt, telegramId)
       .run()
       .catch(() => {});
 
@@ -2081,6 +2083,11 @@ async function settleRound(round, env) {
   let rawVolumeCents = 0n;
   let rawPayoutCents = 0n;
   let rawRefCommCents = 0n;
+  let totalVolume = 0;
+  let totalPayout = 0;
+  let totalHouseComm = 0;
+  let totalRefComm = 0;
+
 
   const optionTotals = {
     color: new Map(),
@@ -2181,8 +2188,8 @@ async function settleRound(round, env) {
       winningItems.push({ bet, amt, targetNetPayout });
     }
 
-    const totalVolume = centsToExactNum(rawVolumeCents);
-    const totalRefComm = centsToExactNum(rawRefCommCents);
+    totalVolume = centsToExactNum(rawVolumeCents);
+    totalRefComm = centsToExactNum(rawRefCommCents);
     const minHouseProfitCents = (rawVolumeCents * 25n + 500n) / 1000n;
     const rawSafeCents = rawVolumeCents - rawRefCommCents - minHouseProfitCents;
     const maxSafePayoutCents = rawSafeCents > 0n ? rawSafeCents : 0n;
@@ -2228,9 +2235,9 @@ async function settleRound(round, env) {
       );
     }
 
-    const totalPayout = centsToExactNum(rawPayoutCents);
+    totalPayout = centsToExactNum(rawPayoutCents);
     const rawHouseCents = rawVolumeCents - rawPayoutCents - rawRefCommCents;
-    const totalHouseComm = centsToExactNum(rawHouseCents > 0n ? rawHouseCents : 0n);
+    totalHouseComm = centsToExactNum(rawHouseCents > 0n ? rawHouseCents : 0n);
 
     if (betUpdateStatements.length > 0) {
       await env.DB_BETS.batch(betUpdateStatements);
@@ -2257,16 +2264,16 @@ async function settleRound(round, env) {
       cur.l2Add += credit.l2;
       combinedUserUpdates.set(refId, cur);
 
-      const prevRefBal = Number(userMap.get(refId)?.balance || 0);
-      const priorDeltaForRef = Number(userBalanceDelta.get(refId) || 0);
-      const refBalAfter = round2(prevRefBal + priorDeltaForRef + credit.l1 + credit.l2);
+      const prevRefBal = round2(userMap.get(refId)?.balance || 0);
+      const priorDeltaForRef = round2(userBalanceDelta.get(refId) || 0);
+      const refBalAfter = round2(prevRefBal + priorDeltaForRef + l1Add + l2Add);
 
-      ledgerStatements.push(
+        ledgerStatements.push(
         env.DB_LEDGER.prepare(
           `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
            VALUES (?, ?, 'referral_commission', ?, ?, ?, ?, ?)`
         ).bind(
-          `REF_${round.round_id}_${refId}`,
+          `REF_${round.round_id}_${refId}_${crypto.randomUUID().slice(0, 6)}`,
           refId,
           totalRef,
           refBalAfter,
@@ -2916,6 +2923,14 @@ function renderMiniAppHtml(env) {
     let pollTimer = null;
     let roundData = null;
     let serverOffset = 0;
+    
+    function esc(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
 
     function parseNum(v) {
       const n = Number(String(v || "").trim().replace(",", "."));
@@ -3281,50 +3296,50 @@ async function refreshState(lite = true, silent = false) {
           const deps = data.user.deposits || [];
           const wdrs = data.user.withdrawals || [];
 
-          if (depBox) {
-            if (deps.length === 0) {
-              depBox.textContent = "Sin depósitos recientes.";
-            } else {
-              depBox.innerHTML = deps.map(function (d) {
-                const refShort = d.tx_reference
-                  ? String(d.tx_reference).slice(0, 10) + "..."
-                  : "";
-                return (
-                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                  "<strong>+" + Number(d.amount).toFixed(2) + " " + (d.method || "USDT BEP20") + "</strong> · " +
-                  "<span>[" + (d.status || "") + "]</span>" +
-                  (refShort ? '<div style="font-size:11px;color:#94a3b8;">TX: ' + refShort + "</div>" : "") +
-                  "</div>"
-                );
-              }).join("");
-            }
-          }
+               if (depBox) {
+                if (deps.length === 0) {
+                  depBox.textContent = "Sin depósitos recientes.";
+                } else {
+                  depBox.innerHTML = deps.map(function (d) {
+                    const refShort = d.tx_reference
+                      ? String(d.tx_reference).slice(0, 10) + "..."
+                      : "";
+                    return (
+                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                      "<strong>+" + Number(d.amount).toFixed(2) + " " + esc(d.method || "USDT BEP20") + "</strong> · " +
+                      "<span>[" + esc(d.status || "") + "]</span>" +
+                      (refShort ? '<div style="font-size:11px;color:#94a3b8;">TX: ' + esc(refShort) + "</div>" : "") +
+                      "</div>"
+                    );
+                  }).join("");
+                }
+              }
 
-          if (wdrBox) {
-            if (wdrs.length === 0) {
-              wdrBox.textContent = "Sin retiros recientes.";
-            } else {
-              wdrBox.innerHTML = wdrs.map(function (w) {
-                const destShort = w.destination
-                  ? String(w.destination).slice(0, 6) + "..." + String(w.destination).slice(-4)
-                  : "";
-                const txShort = w.tx_hash
-                  ? String(w.tx_hash).slice(0, 10) + "..."
-                  : "";
-                return (
-                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                  "<strong>-" + Number(w.amount).toFixed(2) + " " + (w.method || "USDT BEP20") + "</strong> · " +
-                  "<span>[" + (w.status || "") + "]</span>" +
-                  '<div style="font-size:11px;color:#94a3b8;">' +
-                  (destShort ? "Destino: " + destShort : "") +
-                  (txShort ? " · TX: " + txShort : "") +
-                  "</div></div>"
-                );
-              }).join("");
+              if (wdrBox) {
+                if (wdrs.length === 0) {
+                  wdrBox.textContent = "Sin retiros recientes.";
+                } else {
+                  wdrBox.innerHTML = wdrs.map(function (w) {
+                    const destShort = w.destination
+                      ? String(w.destination).slice(0, 6) + "..." + String(w.destination).slice(-4)
+                      : "";
+                    const txShort = w.tx_hash
+                      ? String(w.tx_hash).slice(0, 10) + "..."
+                      : "";
+                    return (
+                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                      "<strong>-" + Number(w.amount).toFixed(2) + " " + esc(w.method || "USDT BEP20") + "</strong> · " +
+                      "<span>[" + esc(w.status || "") + "]</span>" +
+                      '<div style="font-size:11px;color:#94a3b8;">' +
+                      (destShort ? "Destino: " + esc(destShort) : "") +
+                      (txShort ? " · TX: " + esc(txShort) : "") +
+                      "</div></div>"
+                    );
+                  }).join("");
+                }
+              }
             }
           }
-        }
-      }
 
       updateClock();
     } catch (e) {
