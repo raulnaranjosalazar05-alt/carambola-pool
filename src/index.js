@@ -384,17 +384,18 @@ export default {
     return new Response("Not Found", { status: 404 });
   },
 
-    async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      (async () => {
-        await processRoundLifecycle(env, true);
-        const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
-        if (event?.cron === dailySweepCron) {
-          await maybeSweepDailyHouseProfit(env);
-        }
-      })()
-    );
-  },
+        async scheduled(event, env, ctx) {
+      ctx.waitUntil(
+        (async () => {
+          await processRoundLifecycle(env, true);
+          const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
+          if (event?.cron === dailySweepCron) {
+            await maybeSweepDailyHouseProfit(env);
+          }
+        })()
+      );
+    },
+  };
 
 /* ==================== RESOLUCIÓN DE BINDINGS ==================== */
 
