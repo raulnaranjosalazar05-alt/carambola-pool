@@ -1272,6 +1272,7 @@ async function handleAutoWithdraw(request, env) {
       502
     );
   }
+}
 
 async function buildSignedBep20Transfer({ rpcUrl, privateKeyHex, tokenContract, toAddress, amountWei }) {
   const cleanKey = privateKeyHex.trim().replace(/^0x/, "");
@@ -1788,6 +1789,7 @@ async function handlePlaceBet(request, env) {
       return jsonResponse({ ok: false, error: "La ronda cerró mientras se procesaba la apuesta" }, 409);
     }
     return jsonResponse({ ok: false, error: "Error registrando apuesta, saldo reembolsado" }, 500);
+  }
   }
 
 async function verifyTelegramInitData(initData, botToken) {
