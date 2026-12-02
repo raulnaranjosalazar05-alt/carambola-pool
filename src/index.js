@@ -1607,9 +1607,14 @@ const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036414
 const SECP_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
 const SECP_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
 
+function modP(n) {
+  const r = n % SECP_P;
+  return r >= 0n ? r : r + SECP_P;
+}
+
 function modPow(base, exp, mod) {
   let res = 1n;
-  let b = base % mod;
+  let b = ((base % mod) + mod) % mod;
   let e = exp;
   while (e > 0n) {
     if (e & 1n) res = (res * b) % mod;
@@ -1620,7 +1625,7 @@ function modPow(base, exp, mod) {
 }
 
 function modInv(a, mod) {
-  return modPow((a % mod + mod) % mod, mod - 2n, mod);
+  return modPow(((a % mod) + mod) % mod, mod - 2n, mod);
 }
 
 function ptAdd(p1, p2) {
@@ -1629,23 +1634,27 @@ function ptAdd(p1, p2) {
   const [x1, y1] = p1;
   const [x2, y2] = p2;
   if (x1 === x2) {
-    if ((y1 + y2) % SECP_P === 0n) return null;
+    if (modP(y1 + y2) === 0n) return null;
     return ptDouble(p1);
   }
-  const lam = ((y2 - y1) * modInv(x2 - x1, SECP_P)) % SECP_P;
-  const x3 = (lam * lam - x1 - x2) % SECP_P;
-  const y3 = (lam * (x1 - x3) - y1) % SECP_P;
-  return [(x3 + SECP_P) % SECP_P, (y3 + SECP_P) % SECP_P];
+  const dx = modP(x2 - x1);
+  const dy = modP(y2 - y1);
+  const lam = modP(dy * modInv(dx, SECP_P));
+  const x3 = modP(lam * lam - x1 - x2);
+  const y3 = modP(lam * (x1 - x3) - y1);
+  return [x3, y3];
 }
 
 function ptDouble(p) {
   if (!p) return null;
   const [x1, y1] = p;
-  if (y1 === 0n) return null;
-  const lam = ((3n * x1 * x1) * modInv(2n * y1, SECP_P)) % SECP_P;
-  const x3 = (lam * lam - 2n * x1) % SECP_P;
-  const y3 = (lam * (x1 - x3) - y1) % SECP_P;
-  return [(x3 + SECP_P) % SECP_P, (y3 + SECP_P) % SECP_P];
+  if (modP(y1) === 0n) return null;
+  const num = modP(3n * modP(x1 * x1));
+  const den = modP(2n * modP(y1));
+  const lam = modP(num * modInv(den, SECP_P));
+  const x3 = modP(lam * lam - 2n * x1);
+  const y3 = modP(lam * (x1 - x3) - y1);
+  return [x3, y3];
 }
 
 function ptMul(k, p) {
@@ -1665,7 +1674,8 @@ function bytesToBigInt(b) {
 }
 
 function bigIntTo32Bytes(n) {
-  return hexToBytes(n.toString(16).padStart(64, "0"));
+  const clean = modP(n);
+  return hexToBytes(clean.toString(16).padStart(64, "0"));
 }
 
 function getAddressFromPrivateKey(privKeyBigInt) {
