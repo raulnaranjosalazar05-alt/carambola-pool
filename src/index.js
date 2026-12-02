@@ -458,16 +458,20 @@ async function getHouseProfitSummary(env) {
 
 async function getHotWalletBnbBalance(env) {
   if (!env.BEP20_HOT_PRIVATE_KEY) return null;
-  const cleanKey = env.BEP20_HOT_PRIVATE_KEY.trim().replace(/^0x/, "");
+  const cleanKey = String(env.BEP20_HOT_PRIVATE_KEY).trim().replace(/^0x/i, "");
   if (!/^[a-fA-F0-9]{64}$/.test(cleanKey)) return null;
   const privBigInt = BigInt("0x" + cleanKey);
   if (privBigInt <= 0n || privBigInt >= SECP_N) return null;
   const fromAddr = getAddressFromPrivateKey(privBigInt);
   const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
   const balHex = await bscRpc(rpcUrl, "eth_getBalance", [fromAddr, "latest"]);
-  const wei = BigInt(balHex || "0x0");
+  if (typeof balHex !== "string" || !/^0x[0-9a-fA-F]+$/.test(balHex.trim())) {
+    return null;
+  }
+  const wei = BigInt(balHex.trim());
   return Number(wei) / 1e18;
 }
+
 async function getHotWalletUsdtBalance(env) {
   if (!env.BEP20_HOT_PRIVATE_KEY) return null;
   const cleanKey = env.BEP20_HOT_PRIVATE_KEY.trim().replace(/^0x/, "");
@@ -669,6 +673,14 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     const s = await getHouseProfitSummary(env);
     const bnbBal = await getHotWalletBnbBalance(env);
     const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
+    let hotAddr = "No configurada";
+    if (env.BEP20_HOT_PRIVATE_KEY) {
+      const ck = String(env.BEP20_HOT_PRIVATE_KEY).trim().replace(/^0x/i, "");
+      if (/^[a-fA-F0-9]{64}$/.test(ck)) {
+        const pk = BigInt("0x" + ck);
+        if (pk > 0n && pk < SECP_N) hotAddr = getAddressFromPrivateKey(pk);
+      }
+    }
 
     await sendTelegramMessage(env.BOT_TOKEN, {
       chat_id: chatId,
@@ -679,7 +691,8 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
         `📤 Ya retirado / enviado: <b>${s.totalWithdrawn.toFixed(2)}</b>`,
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
-        `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "No configurado"}</b>`,
+        `🔥 Wallet caliente: <code>${escapeHtml(hotAddr)}</code>`,
+        `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "Error/No disponible"}</b>`,
         `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
         "",
         "Mover ganancia ahora a wallet fría: <code>/retiro</code>",
@@ -693,10 +706,14 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     try {
       const res = await sweepHouseProfitToColdWallet(env, "admin_cmd");
 
-      if (!res.ok && res.skipped) {
+       if (!res.ok && res.skipped) {
+        const s = await getHouseProfitSummary(env);
         await sendTelegramMessage(env.BOT_TOKEN, {
           chat_id: chatId,
-          text: "ℹ️ No hay ganancia disponible para mover a la wallet fría en este momento.",
+          text:
+            `ℹ️ <b>Envío a wallet fría omitido</b>\n\n` +
+            `Ganancia registrada disponible: <b>${s.availableProfit.toFixed(2)}</b>\n` +
+            `Motivo: <code>${escapeHtml(res.reason || "Sin saldo USDT en wallet caliente")}</code>`,
           parse_mode: "HTML",
         });
         return true;
@@ -2990,10 +3007,23 @@ function renderMiniAppHtml(env) {
         return;
       }
       const lrs = activeBannerSummary;
+            function fmtDec(val, dec = 2) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return (0).toFixed(dec);
+        const s = n.toFixed(dec);
+        return dec > 2 ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
+      }
+
+      const lrs = activeBannerSummary;
+      const wonVal = Number(lrs.won_amount || 0);
+      const refVal = Number(lrs.ref_amount || 0);
+      const totalVal = Math.max(Number(lrs.net_added || 0), wonVal + refVal);
+
       const parts = [];
-      if (Number(lrs.won_amount) > 0) parts.push("Ap: +" + Number(lrs.won_amount).toFixed(2));
-      if (Number(lrs.ref_amount) > 0) parts.push("Ref: +" + Number(lrs.ref_amount).toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
-      const totalStr = Number(lrs.net_added).toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+      if (wonVal > 0) parts.push("Ap: +" + wonVal.toFixed(2));
+      if (refVal > 0) parts.push("Ref: +" + fmtDec(refVal, 4));
+      const totalStr = fmtDec(totalVal, 2);
+
       gainMain.innerHTML =
         "R#" + lrs.round_number +
         " (" + formatOutcomeEs(lrs) + ") <strong>+" + totalStr + "</strong>" +
