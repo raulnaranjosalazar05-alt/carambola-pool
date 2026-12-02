@@ -3006,8 +3006,7 @@ function renderMiniAppHtml(env) {
         gainMain.textContent = "";
         return;
       }
-      const lrs = activeBannerSummary;
-            function fmtDec(val, dec = 2) {
+        function fmtDec(val, dec = 2) {
         const n = Number(val);
         if (!Number.isFinite(n)) return (0).toFixed(dec);
         const s = n.toFixed(dec);
@@ -3029,6 +3028,7 @@ function renderMiniAppHtml(env) {
         " (" + formatOutcomeEs(lrs) + ") <strong>+" + totalStr + "</strong>" +
         (parts.length ? " · " + parts.join(" · ") : "");
       gainBanner.style.display = "block";
+
     }
     let isRefreshing = false;
     let refreshInFlight = null;
