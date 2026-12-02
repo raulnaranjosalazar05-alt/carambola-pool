@@ -1543,8 +1543,9 @@ function keccak256(inputBytes) {
     10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
   ];
   const MASK64 = (1n << 64n) - 1n;
-  const rol64 = (x, n) => {
-    const k = BigInt(n);
+  const rotl64 = (x, n) => {
+    const k = BigInt(n % 64);
+    if (k === 0n) return x & MASK64;
     return ((x << k) | (x >> (64n - k))) & MASK64;
   };
 
@@ -1556,28 +1557,32 @@ function keccak256(inputBytes) {
   padded[padded.length - 1] |= 0x80;
 
   const state = new Array(25).fill(0n);
+
   for (let block = 0; block < blockCount; block++) {
-    const offset = block * rate;
+    const base = block * rate;
     for (let i = 0; i < 17; i++) {
-      let val = 0n;
+      let lane = 0n;
       for (let b = 0; b < 8; b++) {
-        val |= BigInt(padded[offset + i * 8 + b]) << BigInt(b * 8);
+        lane += BigInt(padded[base + i * 8 + b]) * (1n << BigInt(b * 8));
       }
-      state[i] ^= val;
+      state[i] = (state[i] ^ lane) & MASK64;
     }
 
     for (let round = 0; round < 24; round++) {
       const C = new Array(5).fill(0n);
       for (let x = 0; x < 5; x++) {
-        C[x] = state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20];
+        C[x] = (state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]) & MASK64;
       }
+
       const D = new Array(5).fill(0n);
       for (let x = 0; x < 5; x++) {
-        D[x] = C[(x + 4) % 5] ^ rol64(C[(x + 1) % 5], 1);
+        D[x] = (C[(x + 4) % 5] ^ rotl64(C[(x + 1) % 5], 1)) & MASK64;
       }
+
       for (let x = 0; x < 5; x++) {
         for (let y = 0; y < 5; y++) {
-          state[y * 5 + x] = (state[y * 5 + x] ^ D[x]) & MASK64;
+          const idx = y * 5 + x;
+          state[idx] = (state[idx] ^ D[x]) & MASK64;
         }
       }
 
@@ -1585,36 +1590,37 @@ function keccak256(inputBytes) {
       for (let t = 0; t < 24; t++) {
         const idx = PIL[t];
         const next = state[idx];
-        state[idx] = rol64(cur, ROTC[t]);
+        state[idx] = rotl64(cur, ROTC[t]);
         cur = next;
       }
 
       for (let y = 0; y < 5; y++) {
         const row = y * 5;
-        const t0 = state[row];
-        const t1 = state[row + 1];
-        const t2 = state[row + 2];
-        const t3 = state[row + 3];
-        const t4 = state[row + 4];
-        state[row] = (t0 ^ ((~t1) & MASK64 & t2)) & MASK64;
-        state[row + 1] = (t1 ^ ((~t2) & MASK64 & t3)) & MASK64;
-        state[row + 2] = (t2 ^ ((~t3) & MASK64 & t4)) & MASK64;
-        state[row + 3] = (t3 ^ ((~t4) & MASK64 & t0)) & MASK64;
-        state[row + 4] = (t4 ^ ((~t0) & MASK64 & t1)) & MASK64;
+        const s0 = state[row];
+        const s1 = state[row + 1];
+        const s2 = state[row + 2];
+        const s3 = state[row + 3];
+        const s4 = state[row + 4];
+        state[row] = (s0 ^ ((~s1 & MASK64) & s2)) & MASK64;
+        state[row + 1] = (s1 ^ ((~s2 & MASK64) & s3)) & MASK64;
+        state[row + 2] = (s2 ^ ((~s3 & MASK64) & s4)) & MASK64;
+        state[row + 3] = (s3 ^ ((~s4 & MASK64) & s0)) & MASK64;
+        state[row + 4] = (s4 ^ ((~s0 & MASK64) & s1)) & MASK64;
       }
 
       state[0] = (state[0] ^ RC[round]) & MASK64;
     }
   }
 
-  const out = new Uint8Array(32);
+  const digest = new Uint8Array(32);
   for (let i = 0; i < 4; i++) {
-    const lane = state[i];
+    let lane = state[i] & MASK64;
     for (let b = 0; b < 8; b++) {
-      out[i * 8 + b] = Number((lane >> BigInt(b * 8)) & 0xffn);
+      digest[i * 8 + b] = Number(lane & 0xffn);
+      lane >>= 8n;
     }
   }
-  return out;
+  return digest;
 }
 
 const SECP_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
