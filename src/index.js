@@ -1,3 +1,8 @@
+import { keccak_256 } from "@noble/hashes/sha3";
+import { secp256k1 } from "@noble/curves/secp256k1";
+
+const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
 const ROUND_DURATION_MS = 180_000; // 3 minutos
 const LOCK_BEFORE_MS = 10_000;     // 10 segundos antes del cierre
 
@@ -1528,204 +1533,26 @@ function bigIntToMinimalBytes(v) {
 }
 
 function keccak256(inputBytes) {
-  const RC = [
-    0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
-    0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
-    0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
-    0x000000008000808bn, 0x000000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
-    0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
-    0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
-  ];
-  const ROTC = [
-    1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
-  ];
-  const PIL = [
-    10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
-  ];
-  const MASK64 = (1n << 64n) - 1n;
-  const rotl64 = (x, n) => {
-    const k = BigInt(n % 64);
-    if (k === 0n) return x & MASK64;
-    return ((x << k) | (x >> (64n - k))) & MASK64;
-  };
-
-  const rate = 136;
-  const blockCount = Math.floor(inputBytes.length / rate) + 1;
-  const padded = new Uint8Array(blockCount * rate);
-  padded.set(inputBytes);
-  padded[inputBytes.length] = 0x01;
-  padded[padded.length - 1] |= 0x80;
-
-  const state = new Array(25).fill(0n);
-
-  for (let block = 0; block < blockCount; block++) {
-    const base = block * rate;
-    for (let i = 0; i < 17; i++) {
-      let lane = 0n;
-      for (let b = 0; b < 8; b++) {
-        lane += BigInt(padded[base + i * 8 + b]) * (1n << BigInt(b * 8));
-      }
-      state[i] = (state[i] ^ lane) & MASK64;
-    }
-
-    for (let round = 0; round < 24; round++) {
-      const C = new Array(5).fill(0n);
-      for (let x = 0; x < 5; x++) {
-        C[x] = (state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]) & MASK64;
-      }
-
-      const D = new Array(5).fill(0n);
-      for (let x = 0; x < 5; x++) {
-        D[x] = (C[(x + 4) % 5] ^ rotl64(C[(x + 1) % 5], 1)) & MASK64;
-      }
-
-      for (let x = 0; x < 5; x++) {
-        for (let y = 0; y < 5; y++) {
-          const idx = y * 5 + x;
-          state[idx] = (state[idx] ^ D[x]) & MASK64;
-        }
-      }
-
-      let cur = state[1];
-      for (let t = 0; t < 24; t++) {
-        const idx = PIL[t];
-        const next = state[idx];
-        state[idx] = rotl64(cur, ROTC[t]);
-        cur = next;
-      }
-
-      for (let y = 0; y < 5; y++) {
-        const row = y * 5;
-        const s0 = state[row];
-        const s1 = state[row + 1];
-        const s2 = state[row + 2];
-        const s3 = state[row + 3];
-        const s4 = state[row + 4];
-        state[row] = (s0 ^ ((~s1 & MASK64) & s2)) & MASK64;
-        state[row + 1] = (s1 ^ ((~s2 & MASK64) & s3)) & MASK64;
-        state[row + 2] = (s2 ^ ((~s3 & MASK64) & s4)) & MASK64;
-        state[row + 3] = (s3 ^ ((~s4 & MASK64) & s0)) & MASK64;
-        state[row + 4] = (s4 ^ ((~s0 & MASK64) & s1)) & MASK64;
-      }
-
-      state[0] = (state[0] ^ RC[round]) & MASK64;
-    }
-  }
-
-  const digest = new Uint8Array(32);
-  for (let i = 0; i < 4; i++) {
-    let lane = state[i] & MASK64;
-    for (let b = 0; b < 8; b++) {
-      digest[i * 8 + b] = Number(lane & 0xffn);
-      lane >>= 8n;
-    }
-  }
-  return digest;
-}
-
-const SECP_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
-const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-const SECP_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
-const SECP_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
-
-function modP(n) {
-  const r = n % SECP_P;
-  return r >= 0n ? r : r + SECP_P;
-}
-
-function modPow(base, exp, mod) {
-  let res = 1n;
-  let b = ((base % mod) + mod) % mod;
-  let e = exp;
-  while (e > 0n) {
-    if (e & 1n) res = (res * b) % mod;
-    b = (b * b) % mod;
-    e >>= 1n;
-  }
-  return res;
-}
-
-function modInv(a, mod) {
-  return modPow(((a % mod) + mod) % mod, mod - 2n, mod);
-}
-
-function ptAdd(p1, p2) {
-  if (!p1) return p2;
-  if (!p2) return p1;
-  const [x1, y1] = p1;
-  const [x2, y2] = p2;
-  if (x1 === x2) {
-    if (modP(y1 + y2) === 0n) return null;
-    return ptDouble(p1);
-  }
-  const dx = modP(x2 - x1);
-  const dy = modP(y2 - y1);
-  const lam = modP(dy * modInv(dx, SECP_P));
-  const x3 = modP(lam * lam - x1 - x2);
-  const y3 = modP(lam * (x1 - x3) - y1);
-  return [x3, y3];
-}
-
-function ptDouble(p) {
-  if (!p) return null;
-  const [x1, y1] = p;
-  if (modP(y1) === 0n) return null;
-  const num = modP(3n * modP(x1 * x1));
-  const den = modP(2n * modP(y1));
-  const lam = modP(num * modInv(den, SECP_P));
-  const x3 = modP(lam * lam - 2n * x1);
-  const y3 = modP(lam * (x1 - x3) - y1);
-  return [x3, y3];
-}
-
-function ptMul(k, p) {
-  let res = null;
-  let cur = p;
-  let n = k;
-  while (n > 0n) {
-    if (n & 1n) res = ptAdd(res, cur);
-    cur = ptDouble(cur);
-    n >>= 1n;
-  }
-  return res;
-}
-
-function bytesToBigInt(b) {
-  return BigInt(bytesToHex(b, true));
-}
-
-function bigIntTo32Bytes(n) {
-  const clean = modP(n);
-  return hexToBytes(clean.toString(16).padStart(64, "0"));
+  return keccak_256(inputBytes);
 }
 
 function getAddressFromPrivateKey(privKeyBigInt) {
-  const pub = ptMul(privKeyBigInt, [SECP_GX, SECP_GY]);
-  const pubUncompressed = concatBytes(bigIntTo32Bytes(pub[0]), bigIntTo32Bytes(pub[1]));
-  const hash = keccak256(pubUncompressed);
-  return "0x" + bytesToHex(hash.slice(12), false);
+  const hex = privKeyBigInt.toString(16).padStart(64, "0");
+  const pubUncompressed = secp256k1.getPublicKey(hex, false);
+  const hash = keccak_256(pubUncompressed.slice(1));
+  const addrBytes = hash.slice(-20);
+  return "0x" + bytesToHex(addrBytes, false).toLowerCase();
 }
 
-function signDigestSecp256k1(digest32, privKeyBigInt, chainId) {
-  const z = bytesToBigInt(digest32) % SECP_N;
-  while (true) {
-    const randBuf = new Uint8Array(32);
-    crypto.getRandomValues(randBuf);
-    const k = (bytesToBigInt(randBuf) % (SECP_N - 1n)) + 1n;
-    const R = ptMul(k, [SECP_GX, SECP_GY]);
-    const r = R[0] % SECP_N;
-    if (r === 0n) continue;
-    const sRaw = (modInv(k, SECP_N) * (z + r * privKeyBigInt)) % SECP_N;
-    if (sRaw === 0n) continue;
-    let s = sRaw;
-    let recId = R[1] & 1n;
-    if (s > SECP_N / 2n) {
-      s = SECP_N - s;
-      recId ^= 1n;
-    }
-    const v = BigInt(chainId) * 2n + 35n + recId;
-    return { r, s, v };
-  }
+function signDigestSecp256k1(digestBytes, privKeyBigInt, chainId) {
+  const privHex = privKeyBigInt.toString(16).padStart(64, "0");
+  const sig = secp256k1.sign(digestBytes, privHex, { lowS: true });
+  const v = BigInt(chainId) * 2n + 35n + BigInt(sig.recovery);
+  return {
+    r: sig.r,
+    s: sig.s,
+    v,
+  };
 }
 
 async function sendBep20TokenTransfer(params) {
