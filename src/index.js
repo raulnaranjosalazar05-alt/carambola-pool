@@ -692,7 +692,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
         `🔥 Wallet caliente: <code>${escapeHtml(hotAddr)}</code>`,
-        `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "Error/No disponible"}</b>`,
+        `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(8) + " BNB" : "Error/No disponible"}</b>`,
         `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
         "",
         "Mover ganancia ahora a wallet fría: <code>/retiro</code>",
