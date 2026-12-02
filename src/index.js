@@ -105,18 +105,30 @@ export default {
         round = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, now);
       }
 
-          if (
-      round &&
-      now >= round.lock_at &&
-      round.status !== "settled" &&
-      round.status !== "settling"
-    ) {
-      ctx.waitUntil(processRoundLifecycle(env, false));
-    }
+      if (
+        round &&
+        now >= round.settle_at &&
+        round.status !== "settled" &&
+        round.status !== "settling"
+      ) {
+        ctx.waitUntil(processRoundLifecycle(env, false));
+      } else if (
+        round &&
+        now >= round.lock_at &&
+        round.status === "open"
+      ) {
+        ctx.waitUntil(
+          env.DB_BETS.prepare(
+            `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+          )
+            .bind(round.round_id)
+            .run()
+        );
+      }
 
       const liteMode = url.searchParams.get("lite") === "1";
 
-            const publicData = await getCachedPublicState(async () => {
+       const publicData = await getCachedPublicState(async () => {
         const [totals, recentRows] = await Promise.all([
           getRoundPoolTotals(env.DB_BETS, round.round_id),
           env.DB_HISTORY.prepare(
@@ -176,7 +188,14 @@ export default {
 
               const wonAmount = round2(wonRow?.won_sum || 0);
               const refAmount = round2(refRow?.ref_sum || 0);
-              return {
+              const prevBetsRes = await env.DB_BETS.prepare(
+                `SELECT pool, selection, amount, status, payout_amount
+                 FROM bets WHERE round_id = ? AND telegram_id = ?`
+              )
+                .bind(lastSettledRound.round_id, uid)
+                .all();
+      
+               return {
                 round_id: lastSettledRound.round_id,
                 round_number: lastSettledRound.round_number,
                 winning_number: lastSettledRound.winning_number,
@@ -186,12 +205,14 @@ export default {
                 ref_amount: refAmount,
                 net_added: round2(wonAmount + refAmount),
                 settled_at: lastSettledRound.settled_at,
+                next_round_settle_at: round.settle_at,
+                prev_bets: prevBetsRes.results || [],
               };
             }
           );
         }
 
-                      const u = await env.DB_CORE.prepare(
+            const u = await env.DB_CORE.prepare(
             `SELECT telegram_id, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings
              FROM users WHERE telegram_id = ?`
           )
@@ -251,8 +272,14 @@ export default {
             const l1Earnings = round2(u.ref_l1_earnings);
             const l2Earnings = round2(u.ref_l2_earnings);
             const totalRefEarnings = round2(u.referral_earnings);
+      const formattedLastRoundSummary = lastRoundSummary
+        ? {
+            ...lastRoundSummary,
+            round_number: formatDisplayRoundNumber(lastRoundSummary.round_number),
+          }
+        : null;
 
-                        userState = {
+            userState = {
               telegram_id: u.telegram_id,
               balance: round2(u.balance),
               locked_balance: round2(u.locked_balance),
@@ -264,7 +291,7 @@ export default {
                 l2_earnings: l2Earnings,
                 total_earnings: totalRefEarnings,
               },
-              last_round_summary: lastRoundSummary,
+               last_round_summary: formattedLastRoundSummary,
 
               withdrawn_24h: round2(used24h),
               remaining_24h: round2(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - used24h)),
@@ -362,15 +389,12 @@ export default {
       (async () => {
         await processRoundLifecycle(env, true);
         const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
-        if (event?.cron === dailySweepCron && typeof maybeSweepDailyHouseProfit === "function") {
+        if (event?.cron === dailySweepCron) {
           await maybeSweepDailyHouseProfit(env);
-        } else if (event?.cron === dailySweepCron && typeof runScheduledHouseSweep === "function") {
-          await runScheduledHouseSweep(env);
         }
       })()
     );
   },
-};
 
 /* ==================== RESOLUCIÓN DE BINDINGS ==================== */
 
@@ -1038,7 +1062,7 @@ async function handleAutoWithdraw(request, env) {
     .bind(amount, now, telegramId, amount)
     .run();
 
-      if ((debitRes?.meta?.changes ?? 0) === 0) {
+  if ((debitRes?.meta?.changes ?? 0) === 0) {
     const curUser = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
       .bind(telegramId)
       .first();
@@ -1094,18 +1118,24 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
-  try {
-    const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
-    const contractAddr = env.USDT_BEP20_CONTRACT || DEFAULT_USDT_BEP20_CONTRACT;
-    const tokenWei = decimalToWeiBigInt(amount.toFixed(2), USDT_DECIMALS);
+  const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
+  const contractAddr = env.USDT_BEP20_CONTRACT || DEFAULT_USDT_BEP20_CONTRACT;
+  const tokenWei = decimalToWeiBigInt(amount.toFixed(2), USDT_DECIMALS);
 
-    const txHash = await sendBep20TokenTransfer({
+    let expectedTxHash = null;
+
+  try {
+    const signed = await buildSignedBep20Transfer({
       rpcUrl,
       privateKeyHex: env.BEP20_HOT_PRIVATE_KEY,
       tokenContract: contractAddr,
       toAddress: destination,
       amountWei: tokenWei,
     });
+    expectedTxHash = signed.txHash;
+
+    const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
+    const finalHash = sentHash || expectedTxHash;
 
     const settledAt = Date.now();
     const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
@@ -1116,7 +1146,7 @@ async function handleAutoWithdraw(request, env) {
     await env.DB_LEDGER.batch([
       env.DB_LEDGER.prepare(
         `UPDATE withdrawals SET tx_hash = ?, status = 'sent', processed_at = ? WHERE withdrawal_id = ?`
-      ).bind(txHash, settledAt, withdrawalId),
+      ).bind(finalHash, settledAt, withdrawalId),
       env.DB_LEDGER.prepare(
         `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
          VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
@@ -1126,12 +1156,13 @@ async function handleAutoWithdraw(request, env) {
         -amount,
         balAfter,
         withdrawalId,
-        `Retiro automático ${WALLET_METHOD} (${txHash.slice(0, 12)}...)`,
+        `Retiro automático ${WALLET_METHOD} (${finalHash.slice(0, 12)}...)`,
         settledAt
       ),
     ]);
+
     try {
-      await publishUserWithdrawalToChannel(env, telegramId, amount, destination, txHash);
+      await publishUserWithdrawalToChannel(env, telegramId, amount, destination, finalHash);
     } catch {}
 
     return jsonResponse({
@@ -1139,23 +1170,95 @@ async function handleAutoWithdraw(request, env) {
       withdrawal_id: withdrawalId,
       amount,
       method: WALLET_METHOD,
-      tx_hash: txHash,
+      tx_hash: finalHash,
       status: "sent",
       balance: balAfter,
       remaining_24h: round2(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
     });
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
+
+    // Comprobar si la tx ya entró a BSC pese al error o timeout del RPC
+    if (expectedTxHash) {
+      for (let i = 0; i < 2; i++) {
+        try {
+          const txOnChain = await bscRpc(rpcUrl, "eth_getTransactionByHash", [expectedTxHash]);
+          if (txOnChain && txOnChain.hash) {
+            const settledAt = Date.now();
+            const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+              .bind(telegramId)
+              .first();
+            const balAfter = round2(u?.balance ?? 0);
+
+            await env.DB_LEDGER.batch([
+              env.DB_LEDGER.prepare(
+                `UPDATE withdrawals SET tx_hash = ?, status = 'sent', processed_at = ? WHERE withdrawal_id = ?`
+              ).bind(expectedTxHash, settledAt, withdrawalId),
+              env.DB_LEDGER.prepare(
+                `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+                 VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
+              ).bind(
+                `WS_${withdrawalId}`,
+                telegramId,
+                -amount,
+                balAfter,
+                withdrawalId,
+                `Retiro confirmado en cadena ${WALLET_METHOD} (${expectedTxHash.slice(0, 12)}...)`,
+                settledAt
+              ),
+            ]);
+
+            try {
+              await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
+            } catch {}
+
+            return jsonResponse({
+              ok: true,
+              withdrawal_id: withdrawalId,
+              amount,
+              method: WALLET_METHOD,
+              tx_hash: expectedTxHash,
+              status: "sent",
+              balance: balAfter,
+              remaining_24h: round2(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
+            });
+          }
+        } catch {}
+        if (i === 0) await sleep(1200);
+      }
+    }
+
+    const refundedAt = Date.now();
     await env.DB_LEDGER.prepare(
       `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
     )
-      .bind(Date.now(), withdrawalId)
+      .bind(refundedAt, withdrawalId)
       .run();
 
     await env.DB_CORE.prepare(
       `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
     )
-      .bind(amount, Date.now(), telegramId)
+      .bind(amount, refundedAt, telegramId)
+      .run();
+
+    const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+      .bind(telegramId)
+      .first();
+    const balRestored = round2(uAfterRefund?.balance ?? amount);
+
+    await env.DB_LEDGER.prepare(
+      `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+       VALUES (?, ?, 'withdrawal_refund', ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        `WR_${withdrawalId}`,
+        telegramId,
+        amount,
+        balRestored,
+        withdrawalId,
+        `Reembolso por fallo en retiro ${WALLET_METHOD}`,
+        refundedAt
+      )
       .run();
 
     await notifyAdmins(env.BOT_TOKEN, {
@@ -1168,6 +1271,61 @@ async function handleAutoWithdraw(request, env) {
       502
     );
   }
+
+async function buildSignedBep20Transfer({ rpcUrl, privateKeyHex, tokenContract, toAddress, amountWei }) {
+  const cleanKey = privateKeyHex.trim().replace(/^0x/, "");
+  if (!/^[a-fA-F0-9]{64}$/.test(cleanKey)) {
+    throw new Error("Clave privada BEP20 inválida");
+  }
+  const privBigInt = BigInt("0x" + cleanKey);
+  if (privBigInt <= 0n || privBigInt >= SECP_N) {
+    throw new Error("Clave privada fuera de rango");
+  }
+
+  const fromAddr = getAddressFromPrivateKey(privBigInt);
+  const [chainIdHex, nonceHex, gasPriceHex] = await Promise.all([
+    bscRpc(rpcUrl, "eth_chainId", []),
+    bscRpc(rpcUrl, "eth_getTransactionCount", [fromAddr, "latest"]),
+    bscRpc(rpcUrl, "eth_gasPrice", []),
+  ]);
+
+  const chainId = Number(BigInt(chainIdHex));
+  const nonce = BigInt(nonceHex);
+  const gasPrice = BigInt(gasPriceHex);
+  const gasLimit = 65000n;
+  const dataBytes = hexToBytes(encodeErc20TransferData(toAddress, amountWei));
+
+  const unsignedFields = [
+    bigIntToMinimalBytes(nonce),
+    bigIntToMinimalBytes(gasPrice),
+    bigIntToMinimalBytes(gasLimit),
+    hexToBytes(tokenContract),
+    bigIntToMinimalBytes(0n),
+    dataBytes,
+    bigIntToMinimalBytes(BigInt(chainId)),
+    new Uint8Array(0),
+    new Uint8Array(0),
+  ];
+
+  const signingDigest = keccak256(rlpEncodeItem(unsignedFields));
+  const { r, s, v } = signDigestSecp256k1(signingDigest, privBigInt, chainId);
+
+  const signedFields = [
+    bigIntToMinimalBytes(nonce),
+    bigIntToMinimalBytes(gasPrice),
+    bigIntToMinimalBytes(gasLimit),
+    hexToBytes(tokenContract),
+    bigIntToMinimalBytes(0n),
+    dataBytes,
+    bigIntToMinimalBytes(v),
+    bigIntToMinimalBytes(r),
+    bigIntToMinimalBytes(s),
+  ];
+
+  const rawTxBytes = rlpEncodeItem(signedFields);
+  const rawTxHex = bytesToHex(rawTxBytes, true);
+  const txHash = bytesToHex(keccak256(rawTxBytes), true);
+  return { rawTxHex, txHash };
 }
 
 /* ==================== FIRMA Y ENVÍO BEP20 EN BSC (SIN DEPENDENCIAS EXTERNAS) ==================== */
@@ -1462,58 +1620,9 @@ function signDigestSecp256k1(digest32, privKeyBigInt, chainId) {
   }
 }
 
-async function sendBep20TokenTransfer({ rpcUrl, privateKeyHex, tokenContract, toAddress, amountWei }) {
-  const cleanKey = privateKeyHex.trim().replace(/^0x/, "");
-  if (!/^[a-fA-F0-9]{64}$/.test(cleanKey)) {
-    throw new Error("Clave privada BEP20 inválida");
-  }
-  const privBigInt = BigInt("0x" + cleanKey);
-  if (privBigInt <= 0n || privBigInt >= SECP_N) {
-    throw new Error("Clave privada fuera de rango");
-  }
-
-  const fromAddr = getAddressFromPrivateKey(privBigInt);
-  const [chainIdHex, nonceHex, gasPriceHex] = await Promise.all([
-    bscRpc(rpcUrl, "eth_chainId", []),
-    bscRpc(rpcUrl, "eth_getTransactionCount", [fromAddr, "latest"]),
-    bscRpc(rpcUrl, "eth_gasPrice", []),
-  ]);
-
-  const chainId = Number(BigInt(chainIdHex));
-  const nonce = BigInt(nonceHex);
-  const gasPrice = BigInt(gasPriceHex);
-  const gasLimit = 65000n;
-  const dataBytes = hexToBytes(encodeErc20TransferData(toAddress, amountWei));
-
-  const unsignedFields = [
-    bigIntToMinimalBytes(nonce),
-    bigIntToMinimalBytes(gasPrice),
-    bigIntToMinimalBytes(gasLimit),
-    hexToBytes(tokenContract),
-    bigIntToMinimalBytes(0n),
-    dataBytes,
-    bigIntToMinimalBytes(BigInt(chainId)),
-    new Uint8Array(0),
-    new Uint8Array(0),
-  ];
-
-  const signingDigest = keccak256(rlpEncodeItem(unsignedFields));
-  const { r, s, v } = signDigestSecp256k1(signingDigest, privBigInt, chainId);
-
-  const signedFields = [
-    bigIntToMinimalBytes(nonce),
-    bigIntToMinimalBytes(gasPrice),
-    bigIntToMinimalBytes(gasLimit),
-    hexToBytes(tokenContract),
-    bigIntToMinimalBytes(0n),
-    dataBytes,
-    bigIntToMinimalBytes(v),
-    bigIntToMinimalBytes(r),
-    bigIntToMinimalBytes(s),
-  ];
-
-  const rawTxHex = bytesToHex(rlpEncodeItem(signedFields), true);
-  return await bscRpc(rpcUrl, "eth_sendRawTransaction", [rawTxHex]);
+async function sendBep20TokenTransfer(params) {
+  const { rawTxHex } = await buildSignedBep20Transfer(params);
+  return await bscRpc(params.rpcUrl, "eth_sendRawTransaction", [rawTxHex]);
 }
 
 /* ==================== APUESTAS (POST /api/bet, MÍN. 0.10) ==================== */
@@ -1643,19 +1752,42 @@ async function handlePlaceBet(request, env) {
       potential_payout: potentialPayout,
       balance: balanceAfter,
     });
-  } catch (err) {
-    await env.DB_CORE.prepare(
-      `UPDATE users SET balance = ROUND(balance + ?, 2), updated_at = ? WHERE telegram_id = ?`
+    
+    } catch (err) {
+    const refundAt = Date.now();
+    await env.DB_BETS.prepare(
+      `UPDATE bets SET status = 'cancelled', settled_at = ? WHERE bet_id = ? AND status = 'pending'`
     )
-      .bind(amount, Date.now(), telegramId)
-      .run();
+      .bind(refundAt, betId)
+      .run()
+      .catch(() => {});
+
+    const uRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+      .bind(telegramId)
+      .first();
+    const balRefunded = round2(uRefund?.balance ?? amount);
+
+    await env.DB_LEDGER.prepare(
+      `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+       VALUES (?, ?, 'bet_refund', ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        `REFUND_${betId}`,
+        telegramId,
+        amount,
+        balRefunded,
+        round.round_id,
+        `Reembolso por fallo al registrar apuesta Ronda #${round.round_number}`,
+        refundAt
+      )
+      .run()
+      .catch(() => {});
 
     if (err?.message === "ROUND_NOT_OPEN_ON_INSERT") {
       return jsonResponse({ ok: false, error: "La ronda cerró mientras se procesaba la apuesta" }, 409);
     }
     return jsonResponse({ ok: false, error: "Error registrando apuesta, saldo reembolsado" }, 500);
   }
-}
 
 async function verifyTelegramInitData(initData, botToken) {
   try {
@@ -1724,8 +1856,37 @@ async function processRoundLifecycle(env, allowTimers) {
     return { action: "opened", round_number: round.round_number };
   }
 
-  // Calcular y liquidar durante la ventana de bloqueo (últimos 10s antes de settle_at)
-  if (now >= round.lock_at && round.status !== "settled") {
+  // Bloquear apuestas en los últimos 10s, pero liquidar recién al cumplirse settle_at
+  if (now >= round.lock_at && now < round.settle_at) {
+    if (round.status === "open") {
+      await env.DB_BETS.prepare(
+        `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+      )
+        .bind(round.round_id)
+        .run();
+    }
+
+    const msLeft = round.settle_at - Date.now();
+    if (allowTimers && msLeft > 0 && msLeft <= 15_000) {
+      await sleep(msLeft);
+      const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
+        .bind(round.round_id)
+        .first();
+      if (fresh && fresh.status !== "settled" && fresh.status !== "settling") {
+        await settleRound(fresh, env);
+        const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
+        return {
+          action: "timed_settled_and_opened",
+          settled: fresh.round_number,
+          next: nextRound.round_number,
+        };
+      }
+    }
+
+    return { action: "locked_waiting_settle", round_number: round.round_id };
+  }
+
+  if (now >= round.settle_at && round.status !== "settled") {
     if (round.status === "open") {
       await env.DB_BETS.prepare(
         `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
@@ -1735,34 +1896,23 @@ async function processRoundLifecycle(env, allowTimers) {
     }
 
     await settleRound(round, env);
-
-    if (now >= round.settle_at) {
-      const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
-      return {
-        action: "settled_in_lock_and_opened",
-        settled: round.round_number,
-        next: nextRound.round_number,
-      };
-    }
-
-    return { action: "settled_during_lock", round_number: round.round_number };
+    const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
+    return {
+      action: "settled_and_opened",
+      settled: round.round_number,
+      next: nextRound.round_number,
+    };
   }
 
   const msToLock = round.lock_at - now;
   if (allowTimers && round.status === "open" && msToLock > 0 && msToLock <= 60_000) {
     await sleep(msToLock);
-    const fresh = await env.DB_BETS.prepare(`SELECT * FROM rounds WHERE round_id = ?`)
+    await env.DB_BETS.prepare(
+      `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+    )
       .bind(round.round_id)
-      .first();
-    if (fresh && fresh.status !== "settled") {
-      await env.DB_BETS.prepare(
-        `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
-      )
-        .bind(fresh.round_id)
-        .run();
-      await settleRound(fresh, env);
-    }
-    return { action: "timed_lock_and_settle", round_number: round.round_number };
+      .run();
+    return { action: "timed_lock", round_number: round.round_number };
   }
 
   return { action: "noop", round_number: round.round_number, status: round.status };
@@ -1902,7 +2052,7 @@ async function settleRound(round, env) {
     .bind(round.round_id)
     .first();
 
-  if (alreadySettled) {
+    if (alreadySettled) {
     await env.DB_BETS.prepare(
       `UPDATE rounds SET status = 'settled' WHERE round_id = ?`
     )
@@ -1911,31 +2061,35 @@ async function settleRound(round, env) {
     return;
   }
 
-  const settledAt = Date.now();
+  const settledAt = Math.max(Date.now(), Number(round.settle_at || 0));
+  const waitBeforeCreditMs = settledAt - Date.now();
+  if (waitBeforeCreditMs > 0 && waitBeforeCreditMs <= 15_000) {
+    await sleep(waitBeforeCreditMs);
+  }
 
   const betsRes = await env.DB_BETS.prepare(
     `SELECT * FROM bets WHERE round_id = ? AND status = 'pending'`
   )
     .bind(round.round_id)
     .all();
+
   const bets = betsRes.results || [];
 
-  let totalVolume = 0;
-  let totalPayout = 0;
-  let totalHouseComm = 0;
-  let totalRefComm = 0;
+  let rawVolumeCents = 0n;
+  let rawPayoutCents = 0n;
+  let rawRefCommCents = 0n;
 
   const optionTotals = {
     color: new Map(),
     size: new Map(),
   };
 
-  for (const bet of bets) {
-    const amt = round2(Number(bet.amount) || 0);
-    totalVolume = round2(totalVolume + amt);
+    for (const bet of bets) {
+    const amtCents = BigInt(Math.round((Number(bet.amount) || 0) * 100));
+    const amt = centsToExactNum(amtCents);
     if (optionTotals[bet.pool]) {
-      const prev = round2(optionTotals[bet.pool].get(bet.selection) || 0);
-      optionTotals[bet.pool].set(bet.selection, round2(prev + amt));
+      const prev = optionTotals[bet.pool].get(bet.selection) || 0;
+      optionTotals[bet.pool].set(bet.selection, prev + amt);
     }
   }
 
@@ -1959,7 +2113,7 @@ async function settleRound(round, env) {
 
     const userMap = new Map();
     for (const u of usersRes.results || []) {
-      userMap.set(u.telegram_id, { ...u, balance: round2(u.balance) });
+      userMap.set(u.telegram_id, { ...u, balance: Number(u.balance) || 0 });
     }
 
     const refCredits = new Map();
@@ -1971,35 +2125,38 @@ async function settleRound(round, env) {
     const winningItems = [];
     let rawNetPayoutSum = 0;
 
-    for (const bet of bets) {
-      const amt = round2(Number(bet.amount) || 0);
+     for (const bet of bets) {
+      const amtCents = BigInt(Math.round((Number(bet.amount) || 0) * 100));
+      rawVolumeCents += amtCents;
+      const amt = centsToExactNum(amtCents);
       const user = userMap.get(bet.telegram_id);
 
-      const l1Share = round2(amt * L1_RATE);
-      const l2Share = round2(amt * L2_RATE);
+      const l1Cents = (amtCents * 150n + 5000n) / 10000n;
+      const l2Cents = (amtCents * 100n + 5000n) / 10000n;
+      const l1Share = centsToExactNum(l1Cents);
+      const l2Share = centsToExactNum(l2Cents);
       let actualL1 = 0;
       let actualL2 = 0;
 
-      if (user?.referrer_l1 && l1Share > 0) {
+        if (user?.referrer_l1 && l1Cents > 0n) {
         actualL1 = l1Share;
+        rawRefCommCents += l1Cents;
         const prev = refCredits.get(user.referrer_l1) || { l1: 0, l2: 0 };
-        prev.l1 = round2(prev.l1 + l1Share);
+        prev.l1 += l1Share;
         refCredits.set(user.referrer_l1, prev);
       }
 
-      if (user?.referrer_l2 && l2Share > 0) {
+      if (user?.referrer_l2 && l2Cents > 0n) {
         actualL2 = l2Share;
+        rawRefCommCents += l2Cents;
         const prev = refCredits.get(user.referrer_l2) || { l1: 0, l2: 0 };
-        prev.l2 = round2(prev.l2 + l2Share);
+        prev.l2 += l2Share;
         refCredits.set(user.referrer_l2, prev);
       }
 
-      const refUsed = round2(actualL1 + actualL2);
-      totalRefComm = round2(totalRefComm + refUsed);
-
       const st = userStatsDelta.get(bet.telegram_id) || { bets: 0, wins: 0, wagered: 0, won: 0 };
       st.bets += 1;
-      st.wagered = round2(st.wagered + amt);
+      st.wagered += amt;
       userStatsDelta.set(bet.telegram_id, st);
 
       const isWinner = winByPool[bet.pool] === bet.selection;
@@ -2013,32 +2170,37 @@ async function settleRound(round, env) {
       }
 
       const mult = getNetMultiplier(bet.pool, bet.selection);
-      const targetNetPayout = round2(amt * mult);
+      const multScaled = BigInt(Math.round(mult * 100));
+      const targetPayoutCents = (amtCents * multScaled + 50n) / 100n;
+      const targetNetPayout = centsToExactNum(targetPayoutCents);
 
-      rawNetPayoutSum = round2(rawNetPayoutSum + targetNetPayout);
+      rawNetPayoutSum += targetNetPayout;
       winningItems.push({ bet, amt, targetNetPayout });
     }
 
-    const minHouseProfit = round2(totalVolume * HOUSE_MIN_MARGIN);
-    const maxSafePayout = round2(
-      Math.max(0, totalVolume - totalRefComm - minHouseProfit)
-    );
+    const totalVolume = centsToExactNum(rawVolumeCents);
+    const totalRefComm = centsToExactNum(rawRefCommCents);
+    const minHouseProfitCents = (rawVolumeCents * 25n + 500n) / 1000n;
+    const rawSafeCents = rawVolumeCents - rawRefCommCents - minHouseProfitCents;
+    const maxSafePayoutCents = rawSafeCents > 0n ? rawSafeCents : 0n;
+    const maxSafePayout = centsToExactNum(maxSafePayoutCents);
     const scaleFactor =
       rawNetPayoutSum > maxSafePayout && rawNetPayoutSum > 0
         ? maxSafePayout / rawNetPayoutSum
         : 1;
 
-    for (const item of winningItems) {
+      for (const item of winningItems) {
       const finalNetPayout = round2(item.targetNetPayout * scaleFactor);
-      totalPayout = round2(totalPayout + finalNetPayout);
+      const finalCents = BigInt(Math.round(finalNetPayout * 100));
+      rawPayoutCents += finalCents;
 
-      const prevDelta = round2(userBalanceDelta.get(item.bet.telegram_id) || 0);
-      const nextDelta = round2(prevDelta + finalNetPayout);
+      const prevDelta = userBalanceDelta.get(item.bet.telegram_id) || 0;
+      const nextDelta = prevDelta + finalNetPayout;
       userBalanceDelta.set(item.bet.telegram_id, nextDelta);
 
       const st = userStatsDelta.get(item.bet.telegram_id);
       st.wins += 1;
-      st.won = round2(st.won + finalNetPayout);
+      st.won += finalNetPayout;
 
       betUpdateStatements.push(
         env.DB_BETS.prepare(
@@ -2063,9 +2225,9 @@ async function settleRound(round, env) {
       );
     }
 
-    totalHouseComm = round2(
-      Math.max(0, totalVolume - totalPayout - totalRefComm)
-    );
+    const totalPayout = centsToExactNum(rawPayoutCents);
+    const rawHouseCents = rawVolumeCents - rawPayoutCents - rawRefCommCents;
+    const totalHouseComm = centsToExactNum(rawHouseCents > 0n ? rawHouseCents : 0n);
 
     if (betUpdateStatements.length > 0) {
       await env.DB_BETS.batch(betUpdateStatements);
@@ -2075,25 +2237,26 @@ async function settleRound(round, env) {
 
     for (const [uid, delta] of userBalanceDelta.entries()) {
       const cur = combinedUserUpdates.get(uid) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
-      cur.balanceAdd = round2(cur.balanceAdd + round2(delta));
+      cur.balanceAdd += delta;
       combinedUserUpdates.set(uid, cur);
     }
 
     for (const [refId, credit] of refCredits.entries()) {
       const l1Add = round2(credit.l1);
       const l2Add = round2(credit.l2);
-      const totalRef = round2(l1Add + l2Add);
+      const totalRef = round2(credit.l1 + credit.l2);
       if (totalRef <= 0) continue;
 
       const cur = combinedUserUpdates.get(refId) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
-      cur.balanceAdd = round2(cur.balanceAdd + totalRef);
-      cur.refAdd = round2(cur.refAdd + totalRef);
-      cur.l1Add = round2(cur.l1Add + l1Add);
-      cur.l2Add = round2(cur.l2Add + l2Add);
+      cur.balanceAdd += credit.l1 + credit.l2;
+      cur.refAdd += credit.l1 + credit.l2;
+      cur.l1Add += credit.l1;
+      cur.l2Add += credit.l2;
       combinedUserUpdates.set(refId, cur);
 
-      const prevRefBal = round2(userMap.get(refId)?.balance || 0);
-      const refBalAfter = round2(prevRefBal + totalRef);
+      const prevRefBal = Number(userMap.get(refId)?.balance || 0);
+      const priorDeltaForRef = Number(userBalanceDelta.get(refId) || 0);
+      const refBalAfter = round2(prevRefBal + priorDeltaForRef + credit.l1 + credit.l2);
 
       ledgerStatements.push(
         env.DB_LEDGER.prepare(
@@ -2113,7 +2276,11 @@ async function settleRound(round, env) {
 
     const coreStatements = [];
     for (const [uid, upd] of combinedUserUpdates.entries()) {
-      if (upd.balanceAdd === 0 && upd.refAdd === 0 && upd.l1Add === 0 && upd.l2Add === 0) continue;
+      const balAdd = round2(upd.balanceAdd);
+      const refAdd = round2(upd.refAdd);
+      const l1Add = round2(upd.l1Add);
+      const l2Add = round2(upd.l2Add);
+      if (balAdd === 0 && refAdd === 0 && l1Add === 0 && l2Add === 0) continue;
       coreStatements.push(
         env.DB_CORE.prepare(
           `UPDATE users
@@ -2123,14 +2290,14 @@ async function settleRound(round, env) {
                ref_l2_earnings = ROUND(ref_l2_earnings + ?, 2),
                updated_at = ?
            WHERE telegram_id = ?`
-        ).bind(upd.balanceAdd, upd.refAdd, upd.l1Add, upd.l2Add, settledAt, uid)
+        ).bind(balAdd, refAdd, l1Add, l2Add, settledAt, uid)
       );
     }
 
     if (coreStatements.length > 0) {
       await env.DB_CORE.batch(coreStatements);
     }
-   
+
     if (ledgerStatements.length > 0) {
       await env.DB_LEDGER.batch(ledgerStatements);
     }
@@ -2147,7 +2314,7 @@ async function settleRound(round, env) {
              total_wagered = ROUND(total_wagered + excluded.total_wagered, 2),
              total_won = ROUND(total_won + excluded.total_won, 2),
              updated_at = excluded.updated_at`
-        ).bind(uid, st.bets, st.wins, st.wagered, st.won, settledAt)
+        ).bind(uid, st.bets, st.wins, round2(st.wagered), round2(st.won), settledAt)
       );
     }
     if (statsStatements.length > 0) {
@@ -2188,12 +2355,6 @@ async function settleRound(round, env) {
 
   publicStateCache.expiresAt = 0;
   userMetaCache.clear();
-
-  // Esperar hasta el momento exacto de cierre de la ronda para publicar en el canal
-  const msUntilSettle = Number(round.settle_at || 0) - Date.now();
-  if (msUntilSettle > 0 && msUntilSettle <= 15000) {
-    await sleep(msUntilSettle);
-  }
 
   let channelMsgId = null;
   try {
@@ -2328,6 +2489,14 @@ function round2(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
   return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function centsToExactNum(centsBigInt) {
+  const neg = centsBigInt < 0n ? -1 : 1;
+  const abs = centsBigInt < 0n ? -centsBigInt : centsBigInt;
+  const whole = Number(abs / 100n);
+  const rem = Number(abs % 100n) / 100;
+  return neg * (whole + rem);
 }
 
 function secureRandomInt(min, max) {
@@ -2465,9 +2634,21 @@ function renderMiniAppHtml(env) {
 
     .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
     .channel-link:hover { text-decoration: underline; }
-    .round-gain-banner { display: none; margin: 8px 0 12px; padding: 11px 13px; border-radius: 12px; background: linear-gradient(135deg, #103324 0%, #152947 100%); border: 1px solid #22c55e; color: #dcfce7; font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.16); }
-    .round-gain-banner strong { color: #86efac; font-size: 14px; }
-    .round-gain-sub { font-size: 11.5px; color: #bbf7d0; opacity: 0.92; margin-top: 2px; }
+    .round-gain-banner {
+      display: none;
+      margin: 0 0 8px;
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: #102a21;
+      border: 1px solid #22c55e;
+      color: #dcfce7;
+      font-size: 11.5px;
+      line-height: 1.3;
+    }
+    .round-gain-banner strong {
+      color: #86efac;
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -2476,6 +2657,9 @@ function renderMiniAppHtml(env) {
       <span id="status-badge" class="badge">● Conectado</span>
       <span id="balance-view" class="balance-chip">Saldo: --</span>
     </div>
+        <div id="round-gain-banner" class="round-gain-banner">
+      <span id="round-gain-main"></span>
+    </div>
     <h1 style="margin-top:10px;">©️ Carambola Pool</h1>
     <p id="round-info">Cargando ronda (3 min · bloqueo 10s)...</p>
     <p id="tg-user">Sesión: cargando...</p>
@@ -2483,10 +2667,6 @@ function renderMiniAppHtml(env) {
 
  <div id="sec-play" class="card">
     <h2>Apuestas (Mín. 0.10)</h2>
-    <div id="round-gain-banner" class="round-gain-banner">
-      <div id="round-gain-main"></div>
-      <div id="round-gain-sub" class="round-gain-sub"></div>
-    </div>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
       <button type="button" class="tab" data-pool="size">Tamaño</button>
@@ -2507,8 +2687,9 @@ function renderMiniAppHtml(env) {
     <button id="btn-place-bet" type="button" class="btn-bet">Confirmar Apuesta</button>
     <div id="bet-feedback" class="status-msg"></div>
 
-    <p style="margin-top:12px;"><strong>Mis apuestas en esta ronda:</strong></p>
+    <p style="margin-top:12px;"><strong>Apuestas activas:</strong></p>
     <div id="my-bets">Ninguna aún</div>
+    <div id="prev-round-history" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #243454;font-size:12px;"></div>
   </div>
 
   <div id="sec-wallet" class="card" style="display:none;">
@@ -2700,6 +2881,33 @@ function renderMiniAppHtml(env) {
     let currentPool = "color";
     let currentSelection = "red";
     let shownSettledRoundId = null;
+        let activeBannerSummary = null;
+
+    function formatOutcomeEs(lrs) {
+      const col = colorFromWinNum(lrs.winning_number, lrs.winning_color);
+      const sz = sizeFromWinNum(lrs.winning_number, lrs.winning_size);
+      return (col === "blue" ? "Azul" : "Rojo") + " " + (sz === "big" ? "Grande" : "Pequeño");
+    }
+
+    function renderTopGainBanner() {
+      const gainBanner = document.getElementById("round-gain-banner");
+      const gainMain = document.getElementById("round-gain-main");
+      if (!gainBanner || !gainMain) return;
+      if (!activeBannerSummary || Number(activeBannerSummary.net_added) <= 0) {
+        gainBanner.style.display = "none";
+        gainMain.textContent = "";
+        return;
+      }
+      const lrs = activeBannerSummary;
+      const parts = [];
+      if (Number(lrs.won_amount) > 0) parts.push("Acierto: +" + Number(lrs.won_amount).toFixed(2));
+      if (Number(lrs.ref_amount) > 0) parts.push("Referidos: +" + Number(lrs.ref_amount).toFixed(2));
+      gainMain.innerHTML =
+        "Ronda #" + lrs.round_number +
+        " [" + formatOutcomeEs(lrs) + "] <strong>+" + Number(lrs.net_added).toFixed(2) + "</strong>" +
+        (parts.length ? " · " + parts.join(" | ") : "");
+      gainBanner.style.display = "block";
+    }
     let isRefreshing = false;
     let refreshInFlight = null;
     let pollTimer = null;
@@ -2989,32 +3197,49 @@ async function refreshState(lite = true, silent = false) {
             "Ganancias totales por referidos: " + Number(data.user.referral_earnings).toFixed(2);
         }
 
-        const gainBanner = document.getElementById("round-gain-banner");
-        const gainMain = document.getElementById("round-gain-main");
-        const gainSub = document.getElementById("round-gain-sub");
         const lrs = data.user.last_round_summary;
-
-        if (gainBanner && lrs && Number(lrs.net_added) > 0) {
-          const addedStr = "+" + Number(lrs.net_added).toFixed(2);
-          const parts = [];
-          if (Number(lrs.won_amount) > 0) {
-            parts.push("Premios: +" + Number(lrs.won_amount).toFixed(2));
+        if (lrs && Number(lrs.net_added) > 0) {
+          if (!activeBannerSummary || activeBannerSummary.round_id !== lrs.round_id) {
+            activeBannerSummary = {
+              round_id: lrs.round_id,
+              round_number: lrs.round_number,
+              winning_number: lrs.winning_number,
+              winning_color: lrs.winning_color,
+              winning_size: lrs.winning_size,
+              won_amount: Number(lrs.won_amount || 0),
+              ref_amount: Number(lrs.ref_amount || 0),
+              net_added: Number(lrs.net_added || 0),
+              expires_at: Number(lrs.next_round_settle_at || 0),
+            };
+          } else if (lrs.next_round_settle_at) {
+            activeBannerSummary.expires_at = Number(lrs.next_round_settle_at);
           }
-          if (Number(lrs.ref_amount) > 0) {
-            parts.push("Referidos: +" + Number(lrs.ref_amount).toFixed(2));
-          }
-          gainMain.innerHTML = "🎉 <strong>" + addedStr + "</strong> sumados a tu saldo en la <strong>Ronda #" + lrs.round_number + "</strong>";
-          gainSub.textContent = parts.join(" · ");
-          gainBanner.style.display = "block";
-
-          if (shownSettledRoundId !== null && shownSettledRoundId !== lrs.round_id) {
-            setBetFeedback("🎉 Ronda #" + lrs.round_number + " liquidada: " + addedStr + " a tu saldo", "#86efac", 5000);
-          }
-          shownSettledRoundId = lrs.round_id;
-        } else if (gainBanner) {
-          gainBanner.style.display = "none";
         }
-
+        renderTopGainBanner();
+       const prevBox = document.getElementById("prev-round-history");
+        if (prevBox) {
+          const prevBets = Array.isArray(lrs?.prev_bets) ? lrs.prev_bets : [];
+          if (!lrs || prevBets.length === 0) {
+            prevBox.style.display = "none";
+            prevBox.innerHTML = "";
+          } else {
+            const nameMap = { red: "Rojo", blue: "Azul", small: "Pequeño", big: "Grande" };
+            const chips = prevBets.map(function (pb) {
+              const label = nameMap[pb.selection] || pb.selection;
+              const amt = Number(pb.amount || 0).toFixed(2);
+              const isWon = pb.status === "won";
+              const pay = Number(pb.payout_amount || 0);
+              return isWon
+                ? '<span class="pill">' + label + " (" + amt + ") — ✅️ (+" + pay.toFixed(2) + ")</span>"
+                : '<span class="pill">' + label + " (" + amt + ") — ❌️</span>";
+            });
+            prevBox.innerHTML =
+              '<div style="margin-bottom:4px;color:#cbd5e1;"><strong>Ronda anterior [' + formatOutcomeEs(lrs) + "]</strong></div>" +
+              "<div>" + chips.join(" · ") + "</div>";
+            prevBox.style.display = "block";
+          }
+        }
+        
         if (typeof data.user.remaining_24h === "number") {
           const limEl = document.getElementById("limit-24h-info");
           if (limEl) {
@@ -3027,9 +3252,24 @@ async function refreshState(lite = true, silent = false) {
         if (!data.user.round_bets || data.user.round_bets.length === 0) {
           betsBox.textContent = "Ninguna aún";
         } else {
-          betsBox.innerHTML = data.user.round_bets.map(function (b) {
-            return '<span class="pill">' + b.pool + ": " + b.selection + " (" + Number(b.amount).toFixed(2) + ")</span>";
-          }).join(" ");
+          const sums = { red: 0, blue: 0, small: 0, big: 0 };
+          data.user.round_bets.forEach(function (b) {
+            if (Object.prototype.hasOwnProperty.call(sums, b.selection)) {
+              sums[b.selection] += Number(b.amount) || 0;
+            }
+          });
+          const labels = [
+            ["red", "Rojo"],
+            ["blue", "Azul"],
+            ["small", "Pequeño"],
+            ["big", "Grande"],
+          ];
+          const items = labels
+            .filter(function ([k]) { return sums[k] > 0; })
+            .map(function ([k, name]) {
+              return '<span class="pill">' + name + ": " + sums[k].toFixed(2) + "</span>";
+            });
+          betsBox.innerHTML = items.length ? items.join(" ") : "Ninguna aún";
         }
 
         if (!lite) {
@@ -3103,11 +3343,15 @@ function updateClock() {
   if (!roundData) return;
 
   const estNow = Date.now() + serverOffset;
+    if (activeBannerSummary && activeBannerSummary.expires_at > 0 && estNow >= activeBannerSummary.expires_at) {
+    activeBannerSummary = null;
+    renderTopGainBanner();
+  }
   const remainingMs = roundData.settle_at - estNow;
   let secsLeft;
   let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
 
-  if (remainingMs > 0) {
+    if (remainingMs > 0) {
     secsLeft = Math.ceil(remainingMs / 1000);
   } else {
     const elapsedAfterSettle = Math.max(0, -remainingMs);
@@ -3118,9 +3362,6 @@ function updateClock() {
     isLocked = false;
 
     startSettleBurst();
-    if (!isRefreshing) {
-      refreshState(true, true);
-    }
   }
 
   document.getElementById("round-info").textContent =
