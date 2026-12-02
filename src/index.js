@@ -1541,16 +1541,21 @@ function keccak256(inputBytes) {
     10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
   ];
   const MASK64 = (1n << 64n) - 1n;
-  const rol64 = (x, n) => ((x << BigInt(n)) | (x >> BigInt(64 - n))) & MASK64;
+  const rol64 = (x, n) => {
+    const k = BigInt(n);
+    return ((x << k) | (x >> (64n - k))) & MASK64;
+  };
 
   const rate = 136;
-  const padded = new Uint8Array(Math.ceil((inputBytes.length + 1) / rate) * rate);
+  const blockCount = Math.floor(inputBytes.length / rate) + 1;
+  const padded = new Uint8Array(blockCount * rate);
   padded.set(inputBytes);
   padded[inputBytes.length] = 0x01;
   padded[padded.length - 1] |= 0x80;
 
   const state = new Array(25).fill(0n);
-  for (let offset = 0; offset < padded.length; offset += rate) {
+  for (let block = 0; block < blockCount; block++) {
+    const offset = block * rate;
     for (let i = 0; i < 17; i++) {
       let val = 0n;
       for (let b = 0; b < 8; b++) {
@@ -1564,13 +1569,13 @@ function keccak256(inputBytes) {
       for (let x = 0; x < 5; x++) {
         C[x] = state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20];
       }
-      const D = new Array(5);
+      const D = new Array(5).fill(0n);
       for (let x = 0; x < 5; x++) {
         D[x] = C[(x + 4) % 5] ^ rol64(C[(x + 1) % 5], 1);
       }
       for (let x = 0; x < 5; x++) {
         for (let y = 0; y < 5; y++) {
-          state[y * 5 + x] ^= D[x];
+          state[y * 5 + x] = (state[y * 5 + x] ^ D[x]) & MASK64;
         }
       }
 
@@ -1584,12 +1589,16 @@ function keccak256(inputBytes) {
 
       for (let y = 0; y < 5; y++) {
         const row = y * 5;
-        const t0 = state[row], t1 = state[row + 1], t2 = state[row + 2], t3 = state[row + 3], t4 = state[row + 4];
-        state[row] = (t0 ^ ((~t1) & t2)) & MASK64;
-        state[row + 1] = (t1 ^ ((~t2) & t3)) & MASK64;
-        state[row + 2] = (t2 ^ ((~t3) & t4)) & MASK64;
-        state[row + 3] = (t3 ^ ((~t4) & t0)) & MASK64;
-        state[row + 4] = (t4 ^ ((~t0) & t1)) & MASK64;
+        const t0 = state[row];
+        const t1 = state[row + 1];
+        const t2 = state[row + 2];
+        const t3 = state[row + 3];
+        const t4 = state[row + 4];
+        state[row] = (t0 ^ ((~t1) & MASK64 & t2)) & MASK64;
+        state[row + 1] = (t1 ^ ((~t2) & MASK64 & t3)) & MASK64;
+        state[row + 2] = (t2 ^ ((~t3) & MASK64 & t4)) & MASK64;
+        state[row + 3] = (t3 ^ ((~t4) & MASK64 & t0)) & MASK64;
+        state[row + 4] = (t4 ^ ((~t0) & MASK64 & t1)) & MASK64;
       }
 
       state[0] = (state[0] ^ RC[round]) & MASK64;
