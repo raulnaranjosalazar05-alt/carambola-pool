@@ -78,7 +78,7 @@ function formatDisplayRoundNumber(rawRoundNumber) {
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
 const COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3";
 const DEFAULT_DEPOSIT_ADDRESS = "0x55F366C92f3fbE564eB9262150EF6eedbD18FEd3";
-const MIN_BNB_GAS_BUFFER = 0.002;
+const MIN_BNB_GAS_BUFFER = 0.0002;
 const DAILY_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const WALLET_METHOD = "USDT BEP20";
@@ -178,7 +178,7 @@ export default {
             async () => {
               const [wonRow, refRow] = await Promise.all([
                 env.DB_BETS.prepare(
-                  `SELECT COALESCE(ROUND(SUM(payout_amount), 2), 0) AS won_sum
+                  `SELECT COALESCE(ROUND(SUM(payout_amount), 4), 0) AS won_sum
                    FROM bets WHERE round_id = ? AND telegram_id = ? AND status = 'won'`
                 )
                   .bind(lastSettledRound.round_id, uid)
@@ -191,7 +191,7 @@ export default {
                   .first(),
               ]);
 
-              const wonAmount = round2(wonRow?.won_sum || 0);
+              const wonAmount = round4(wonRow?.won_sum || 0);
               const refAmount = round4(refRow?.ref_sum || 0);
               const prevBetsRes = await env.DB_BETS.prepare(
                 `SELECT pool, selection, amount, status, payout_amount
@@ -431,7 +431,7 @@ async function getHouseProfitSummary(env) {
   await ensureHouseWithdrawalsTable(env);
 
   const earnedRow = await env.DB_HISTORY.prepare(
-    `SELECT COALESCE(ROUND(SUM(house_commission), 2), 0) AS total_earned FROM round_history`
+    `SELECT COALESCE(ROUND(SUM(house_commission), 4), 0) AS total_earned FROM round_history`
   ).first();
 
   const withdrawnRow = await env.DB_HISTORY.prepare(
@@ -446,7 +446,7 @@ async function getHouseProfitSummary(env) {
     `SELECT MAX(created_at) AS last_auto_at FROM house_withdrawals WHERE source = 'auto_daily'`
   ).first();
 
-  const totalEarned = round2(earnedRow?.total_earned || 0);
+  const totalEarned = round4(earnedRow?.total_earned || 0);
   const totalWithdrawn = round4(withdrawnRow?.total_withdrawn || 0);
   const availableProfit = round4(Math.max(0, totalEarned - totalWithdrawn));
   const usersBalance = round2(usersBalRow?.users_balance || 0);
@@ -636,7 +636,7 @@ async function sweepHouseProfitToColdWallet(env, source = "auto") {
   const now = Date.now();
   const id = `HW_${source === "admin_cmd" ? "CMD" : "CRON"}_${now}_${crypto.randomUUID().slice(0, 6)}`;
 
-  await env.DB_HISTORY.prepare(
+    await env.DB_HISTORY.prepare(
     `INSERT INTO house_withdrawals (withdrawal_id, amount, destination, tx_hash, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
@@ -652,6 +652,13 @@ async function sweepHouseProfitToColdWallet(env, source = "auto") {
       now
     )
     .run();
+
+  try {
+    await notifyIfHotBnbLow(
+      env,
+      source === "admin_cmd" ? "comando /retiro" : `barrido ${source}`
+    );
+  } catch {}
 
   const updated = await getHouseProfitSummary(env);
 
@@ -674,17 +681,16 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
   const trimmed = String(text || "").trim();
   const lower = trimmed.toLowerCase();
 
-      if (lower === "/casa") {
+       if (lower === "/casa") {
     const s = await getHouseProfitSummary(env);
-    const bnbBal = await getHotWalletBnbBalance(env);
+    const [bnbBal, usdtBal] = await Promise.all([
+      getHotWalletBnbBalance(env),
+      getHotWalletUsdtBalance(env),
+    ]);
     const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
-    const testAddr = getAddressFromPrivateKey(1n);
-    const emptyHash = bytesToHex(keccak256(new Uint8Array(0)), false);
     let hotAddr = "No configurada";
-    let keyLen = 0;
     if (env.BEP20_HOT_PRIVATE_KEY) {
       const ck = String(env.BEP20_HOT_PRIVATE_KEY).trim().replace(/^0x/i, "");
-      keyLen = ck.length;
       if (/^[a-fA-F0-9]{64}$/.test(ck)) {
         const pk = BigInt("0x" + ck);
         if (pk > 0n && pk < SECP_N) hotAddr = getAddressFromPrivateKey(pk);
@@ -701,12 +707,11 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
         `✅ Disponible para retirar: <b>${s.availableProfit.toFixed(2)}</b>`,
         `👥 Saldo total de usuarios: <b>${s.usersBalance.toFixed(2)}</b>`,
         `🔥 Wallet caliente: <code>${escapeHtml(hotAddr)}</code>`,
-        `🧪 Test 1n: <code>${escapeHtml(testAddr)}</code> (len=${keyLen})`,
-        `🧬 Empty k256: <code>${escapeHtml(emptyHash)}</code>`,
+        `💵 USDT real en caliente: <b>${usdtBal !== null ? usdtBal.toFixed(2) + " USDT" : "Error/No disponible"}</b>`,
         `⛽ Gas en wallet caliente: <b>${bnbBal !== null ? bnbBal.toFixed(8) + " BNB" : "Error/No disponible"}</b>`,
         `❄️ Wallet fría: <code>${escapeHtml(coldDest)}</code>`,
         "",
-        "Mover ganancia ahora a wallet fría: <code>/retiro</code>",
+        "Mover ganancias a la wallet fría: <code>/retiro</code>",
       ].join("\n"),
       parse_mode: "HTML",
     });
@@ -1069,6 +1074,52 @@ async function getWithdrawn24h(dbLedger, telegramId, now) {
   return round2(row?.total_24h ?? 0);
 }
 
+const LOW_BNB_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+
+async function ensureGasAlertStateTable(env) {
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS gas_alert_state (
+      alert_key TEXT PRIMARY KEY,
+      last_sent_at INTEGER NOT NULL
+    )`
+  ).run();
+}
+
+async function notifyIfHotBnbLow(env, contextLabel) {
+  const bnbBal = await getHotWalletBnbBalance(env);
+  if (bnbBal === null || bnbBal >= MIN_BNB_GAS_BUFFER) {
+    return;
+  }
+
+  await ensureGasAlertStateTable(env);
+  const now = Date.now();
+  const row = await env.DB_HISTORY.prepare(
+    `SELECT last_sent_at FROM gas_alert_state WHERE alert_key = 'hot_bnb_low'`
+  ).first();
+
+  const lastSentAt = Number(row?.last_sent_at || 0);
+  if (lastSentAt > 0 && now - lastSentAt < LOW_BNB_ALERT_COOLDOWN_MS) {
+    return;
+  }
+
+  await env.DB_HISTORY.prepare(
+    `INSERT INTO gas_alert_state (alert_key, last_sent_at)
+     VALUES ('hot_bnb_low', ?)
+     ON CONFLICT(alert_key) DO UPDATE SET last_sent_at = excluded.last_sent_at`
+  )
+    .bind(now)
+    .run();
+
+  await notifyAdmins(env.BOT_TOKEN, {
+    text:
+      `⛽ <b>BNB Bajo en la Wallet Caliente</b>\n\n` +
+      `Saldo actual: <b>${bnbBal.toFixed(8)} BNB</b> (mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>)\n` +
+      `Detectado tras: <code>${escapeHtml(contextLabel)}</code>\n` +
+      `Recarga BNB para evitar fallos en los próximos retiros.`,
+    parse_mode: "HTML",
+  });
+}
+
 async function handleAutoWithdraw(request, env) {
   let body;
   try {
@@ -1185,7 +1236,7 @@ async function handleAutoWithdraw(request, env) {
     .bind(withdrawalId, telegramId, amount, WALLET_METHOD, destination, now)
     .run();
 
-    const usedAfterInsert = await getWithdrawn24h(env.DB_LEDGER, telegramId, now);
+  const usedAfterInsert = await getWithdrawn24h(env.DB_LEDGER, telegramId, now);
   if (round2(usedAfterInsert) > DAILY_WITHDRAW_LIMIT_24H) {
     await env.DB_LEDGER.prepare(`DELETE FROM withdrawals WHERE withdrawal_id = ?`)
       .bind(withdrawalId)
@@ -1209,7 +1260,7 @@ async function handleAutoWithdraw(request, env) {
   const contractAddr = env.USDT_BEP20_CONTRACT || DEFAULT_USDT_BEP20_CONTRACT;
   const tokenWei = decimalToWeiBigInt(amount.toFixed(2), USDT_DECIMALS);
 
-    let expectedTxHash = null;
+  let expectedTxHash = null;
 
   try {
     const signed = await buildSignedBep20Transfer({
@@ -1247,6 +1298,10 @@ async function handleAutoWithdraw(request, env) {
         settledAt
       ),
     ]);
+
+    try {
+      await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
+    } catch {}
 
     try {
       await publishUserWithdrawalToChannel(env, telegramId, amount, destination, finalHash);
@@ -1294,6 +1349,10 @@ async function handleAutoWithdraw(request, env) {
                 settledAt
               ),
             ]);
+
+            try {
+              await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
+            } catch {}
 
             try {
               await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
@@ -1349,7 +1408,7 @@ async function handleAutoWithdraw(request, env) {
       .run();
 
     await notifyAdmins(env.BOT_TOKEN, {
-      text: `⚠️ <b>Fallo en retiro automático</b> <code>${escapeHtml(withdrawalId)}</code> (User: <code>${escapeHtml(String(telegramId))}</code>, Monto: <b>${amount.toFixed(2)}</b>): <code>${escapeHtml(errMsg)}</code>`,
+      text: `⚠️ <b>Fallo en el retiro automático</b> <code>${escapeHtml(withdrawalId)}</code> (User: <code>${escapeHtml(String(telegramId))}</code>, Monto: <b>${amount.toFixed(2)}</b>): <code>${escapeHtml(errMsg)}</code>`,
       parse_mode: "HTML",
     });
 
@@ -1371,16 +1430,28 @@ async function buildSignedBep20Transfer({ rpcUrl, privateKeyHex, tokenContract, 
   }
 
   const fromAddr = getAddressFromPrivateKey(privBigInt);
-  const [chainIdHex, nonceHex, gasPriceHex] = await Promise.all([
+  const [chainIdHex, nonceHex, gasPriceHex, estGasHex] = await Promise.all([
     bscRpc(rpcUrl, "eth_chainId", []),
     bscRpc(rpcUrl, "eth_getTransactionCount", [fromAddr, "latest"]),
     bscRpc(rpcUrl, "eth_gasPrice", []),
+    bscRpc(rpcUrl, "eth_estimateGas", [
+      {
+        from: fromAddr,
+        to: tokenContract,
+        value: "0x0",
+        data: encodeErc20TransferData(toAddress, amountWei),
+      },
+    ]).catch(() => null),
   ]);
 
   const chainId = Number(BigInt(chainIdHex));
   const nonce = BigInt(nonceHex);
   const gasPrice = BigInt(gasPriceHex);
-  const gasLimit = 65000n;
+  const estimatedGas =
+    typeof estGasHex === "string" && /^0x[0-9a-fA-F]+$/.test(estGasHex.trim())
+      ? BigInt(estGasHex.trim())
+      : 65000n;
+  const gasLimit = estimatedGas + estimatedGas / 5n; // +20% de margen, con respaldo en 65000n
   const dataBytes = hexToBytes(encodeErc20TransferData(toAddress, amountWei));
 
   const unsignedFields = [
@@ -2018,26 +2089,28 @@ async function settleRound(round, env) {
 
   const bets = betsRes.results || [];
 
-  let rawVolumeCents = 0n;
-  let rawPayoutCents = 0n;
-  let rawRefCommCents = 0n;
+  const SCALE = 10000n; // 1.0000 = 10000n (4 decimales exactos)
+  const toTt = (val) => BigInt(Math.round((Number(val) || 0) * 10000));
+  const ttToNum4 = (tt) => Number(tt) / 10000;
+
+  let rawVolumeTt = 0n;
+  let rawPayoutTt = 0n;
   let totalVolume = 0;
   let totalPayout = 0;
   let totalHouseComm = 0;
   let totalRefComm = 0;
-
 
   const optionTotals = {
     color: new Map(),
     size: new Map(),
   };
 
-    for (const bet of bets) {
-    const amtCents = BigInt(Math.round((Number(bet.amount) || 0) * 100));
-    const amt = centsToExactNum(amtCents);
+  for (const bet of bets) {
+    const amtTt = toTt(bet.amount);
+    const amt = ttToNum4(amtTt);
     if (optionTotals[bet.pool]) {
       const prev = optionTotals[bet.pool].get(bet.selection) || 0;
-      optionTotals[bet.pool].set(bet.selection, prev + amt);
+      optionTotals[bet.pool].set(bet.selection, round4(prev + amt));
     }
   }
 
@@ -2061,31 +2134,28 @@ async function settleRound(round, env) {
 
     const userMap = new Map();
     for (const u of usersRes.results || []) {
-      userMap.set(u.telegram_id, { ...u, balance: Number(u.balance) || 0 });
+      userMap.set(u.telegram_id, { ...u, balance: round4(Number(u.balance) || 0) });
     }
 
-    const tenThousandthsToNum4 = (ttBigInt) => {
-      const n = Number(ttBigInt);
-      return Math.round((n + Number.EPSILON)) / 10000;
-    };
-
     const refTenThousandthsByUser = new Map();
-    const userBalanceDelta = new Map();
+    const userBalanceDeltaTt = new Map();
     const userStatsDelta = new Map();
     const ledgerStatements = [];
     const betUpdateStatements = [];
 
     const winningItems = [];
-    let rawNetPayoutSum = 0;
+    let targetPayoutSumTt = 0n;
 
     for (const bet of bets) {
-      const amtCents = BigInt(Math.round((Number(bet.amount) || 0) * 100));
-      rawVolumeCents += amtCents;
-      const amt = centsToExactNum(amtCents);
+      const amtTt = toTt(bet.amount);
+      rawVolumeTt += amtTt;
+      const amt = ttToNum4(amtTt);
       const user = userMap.get(bet.telegram_id);
 
-      const l1Tt = amtCents > 0n ? (amtCents * 150n + 50n) / 100n : 0n;
-      const l2Tt = amtCents > 0n ? (amtCents * 100n + 50n) / 100n : 0n;
+      // 1.5% exacto = * 15 / 1000 (ej: 1.0000 [10000n] * 15 / 1000 = 150n -> 0.0150)
+      // 1.0% exacto = * 10 / 1000 (ej: 1.0000 [10000n] * 10 / 1000 = 100n -> 0.0100)
+      const l1Tt = amtTt > 0n ? (amtTt * 15n) / 1000n : 0n;
+      const l2Tt = amtTt > 0n ? (amtTt * 10n) / 1000n : 0n;
 
       if (user?.referrer_l1 && l1Tt > 0n) {
         const prev = refTenThousandthsByUser.get(user.referrer_l1) || { l1Tt: 0n, l2Tt: 0n };
@@ -2099,9 +2169,9 @@ async function settleRound(round, env) {
         refTenThousandthsByUser.set(user.referrer_l2, prev);
       }
 
-      const st = userStatsDelta.get(bet.telegram_id) || { bets: 0, wins: 0, wagered: 0, won: 0 };
+      const st = userStatsDelta.get(bet.telegram_id) || { bets: 0, wins: 0, wageredTt: 0n, wonTt: 0n };
       st.bets += 1;
-      st.wagered += amt;
+      st.wageredTt += amtTt;
       userStatsDelta.set(bet.telegram_id, st);
 
       const isWinner = winByPool[bet.pool] === bet.selection;
@@ -2115,12 +2185,11 @@ async function settleRound(round, env) {
       }
 
       const mult = getNetMultiplier(bet.pool, bet.selection);
-      const multScaled = BigInt(Math.round(mult * 100));
-      const targetPayoutCents = (amtCents * multScaled + 50n) / 100n;
-      const targetNetPayout = centsToExactNum(targetPayoutCents);
+      const multScaled = BigInt(Math.round(mult * 10000));
+      const targetPayoutTt = (amtTt * multScaled) / SCALE;
 
-      rawNetPayoutSum += targetNetPayout;
-      winningItems.push({ bet, amt, targetNetPayout });
+      targetPayoutSumTt += targetPayoutTt;
+      winningItems.push({ bet, amtTt, targetPayoutTt });
     }
 
     let totalRefTt = 0n;
@@ -2128,38 +2197,41 @@ async function settleRound(round, env) {
     for (const [refId, tt] of refTenThousandthsByUser.entries()) {
       totalRefTt += tt.l1Tt + tt.l2Tt;
       refCredits.set(refId, {
-        l1: tenThousandthsToNum4(tt.l1Tt),
-        l2: tenThousandthsToNum4(tt.l2Tt),
+        l1: ttToNum4(tt.l1Tt),
+        l2: ttToNum4(tt.l2Tt),
         l1Tt: tt.l1Tt,
         l2Tt: tt.l2Tt,
       });
     }
 
-    rawRefCommCents = (totalRefTt + 50n) / 100n;
+    // Margen mínimo de la casa: 2.5% exacto (* 25 / 1000) en diezmilésimas
+    const minHouseProfitTt = (rawVolumeTt * 25n) / 1000n;
+    const rawSafeTt = rawVolumeTt - totalRefTt - minHouseProfitTt;
+    const maxSafePayoutTt = rawSafeTt > 0n ? rawSafeTt : 0n;
+    const needsScaling = targetPayoutSumTt > maxSafePayoutTt && targetPayoutSumTt > 0n;
 
-    totalVolume = centsToExactNum(rawVolumeCents);
-    totalRefComm = tenThousandthsToNum4(totalRefTt);
-    const minHouseProfitCents = (rawVolumeCents * 25n + 500n) / 1000n;
-    const rawSafeCents = rawVolumeCents - rawRefCommCents - minHouseProfitCents;
-    const maxSafePayoutCents = rawSafeCents > 0n ? rawSafeCents : 0n;
-    const maxSafePayout = centsToExactNum(maxSafePayoutCents);
-    const scaleFactor =
-      rawNetPayoutSum > maxSafePayout && rawNetPayoutSum > 0
-        ? maxSafePayout / rawNetPayoutSum
-        : 1;
+    for (let idx = 0; idx < winningItems.length; idx++) {
+      const item = winningItems[idx];
+      let finalPayoutTt = item.targetPayoutTt;
 
-      for (const item of winningItems) {
-      const finalNetPayout = round2(item.targetNetPayout * scaleFactor);
-      const finalCents = BigInt(Math.round(finalNetPayout * 100));
-      rawPayoutCents += finalCents;
+      if (needsScaling) {
+        finalPayoutTt = (item.targetPayoutTt * maxSafePayoutTt) / targetPayoutSumTt;
+        // Absorber cualquier residuo de 0.0001 en el último ganador para que la suma sea exacta
+        if (idx === winningItems.length - 1 && rawPayoutTt + finalPayoutTt < maxSafePayoutTt) {
+          finalPayoutTt = maxSafePayoutTt - rawPayoutTt;
+        }
+      }
 
-      const prevDelta = userBalanceDelta.get(item.bet.telegram_id) || 0;
-      const nextDelta = prevDelta + finalNetPayout;
-      userBalanceDelta.set(item.bet.telegram_id, nextDelta);
+      rawPayoutTt += finalPayoutTt;
+      const finalNetPayout = ttToNum4(finalPayoutTt);
+
+      const prevDeltaTt = userBalanceDeltaTt.get(item.bet.telegram_id) || 0n;
+      const nextDeltaTt = prevDeltaTt + finalPayoutTt;
+      userBalanceDeltaTt.set(item.bet.telegram_id, nextDeltaTt);
 
       const st = userStatsDelta.get(item.bet.telegram_id);
       st.wins += 1;
-      st.won += finalNetPayout;
+      st.wonTt += finalPayoutTt;
 
       betUpdateStatements.push(
         env.DB_BETS.prepare(
@@ -2167,7 +2239,9 @@ async function settleRound(round, env) {
         ).bind(finalNetPayout, settledAt, item.bet.bet_id)
       );
 
-      const currentBal = round2((userMap.get(item.bet.telegram_id)?.balance || 0) + nextDelta);
+      const baseBalTt = toTt(userMap.get(item.bet.telegram_id)?.balance || 0);
+      const currentBal = ttToNum4(baseBalTt + nextDeltaTt);
+
       ledgerStatements.push(
         env.DB_LEDGER.prepare(
           `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
@@ -2184,20 +2258,22 @@ async function settleRound(round, env) {
       );
     }
 
-    totalPayout = centsToExactNum(rawPayoutCents);
-    const rawHouseCents = rawVolumeCents - rawPayoutCents - rawRefCommCents;
-    totalHouseComm = centsToExactNum(rawHouseCents > 0n ? rawHouseCents : 0n);
+    totalVolume = ttToNum4(rawVolumeTt);
+    totalPayout = ttToNum4(rawPayoutTt);
+    totalRefComm = ttToNum4(totalRefTt);
+    const rawHouseTt = rawVolumeTt - rawPayoutTt - totalRefTt;
+    totalHouseComm = ttToNum4(rawHouseTt > 0n ? rawHouseTt : 0n);
 
     if (betUpdateStatements.length > 0) {
       await env.DB_BETS.batch(betUpdateStatements);
     }
 
     const combinedUserUpdates = new Map();
-
-    for (const [uid, delta] of userBalanceDelta.entries()) {
-      const cur = combinedUserUpdates.get(uid) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
-      cur.balanceAdd += delta;
-      combinedUserUpdates.set(uid, cur);
+    
+    for (const [uid, deltaTt] of userBalanceDeltaTt.entries()) {
+    const cur = combinedUserUpdates.get(uid) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
+    cur.balanceAdd = round4(cur.balanceAdd + ttToNum4(deltaTt));
+    combinedUserUpdates.set(uid, cur);
     }
 
       for (const [refId, credit] of refCredits.entries()) {
@@ -2214,7 +2290,7 @@ async function settleRound(round, env) {
       combinedUserUpdates.set(refId, cur);
 
       const prevRefBal = round4(userMap.get(refId)?.balance || 0);
-      const priorDeltaForRef = round4(userBalanceDelta.get(refId) || 0);
+      const priorDeltaForRef = ttToNum4(userBalanceDeltaTt.get(refId) || 0n);
       const refBalAfter = round4(prevRefBal + priorDeltaForRef + l1Add + l2Add);
 
       ledgerStatements.push(
@@ -2261,21 +2337,22 @@ async function settleRound(round, env) {
       await env.DB_LEDGER.batch(ledgerStatements);
     }
 
-    const statsStatements = [];
-    for (const [uid, st] of userStatsDelta.entries()) {
-      statsStatements.push(
-        env.DB_HISTORY.prepare(
-          `INSERT INTO user_stats (telegram_id, total_bets, total_wins, total_wagered, total_won, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(telegram_id) DO UPDATE SET
-             total_bets = total_bets + excluded.total_bets,
-             total_wins = total_wins + excluded.total_wins,
-             total_wagered = ROUND(total_wagered + excluded.total_wagered, 2),
-             total_won = ROUND(total_won + excluded.total_won, 2),
-             updated_at = excluded.updated_at`
-        ).bind(uid, st.bets, st.wins, round2(st.wagered), round2(st.won), settledAt)
-      );
-    }
+const statsStatements = [];
+for (const [uid, st] of userStatsDelta.entries()) {
+  statsStatements.push(
+    env.DB_HISTORY.prepare(
+      `INSERT INTO user_stats (telegram_id, total_bets, total_wins, total_wagered, total_won, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(telegram_id) DO UPDATE SET
+         total_bets = total_bets + excluded.total_bets,
+         total_wins = total_wins + excluded.total_wins,
+         total_wagered = ROUND(total_wagered + excluded.total_wagered, 4),
+         total_won = ROUND(total_won + excluded.total_won, 4),
+         updated_at = excluded.updated_at`
+    ).bind(uid, st.bets, st.wins, ttToNum4(st.wageredTt), ttToNum4(st.wonTt), settledAt)
+  );
+}
+
     if (statsStatements.length > 0) {
       await env.DB_HISTORY.batch(statsStatements);
     }
