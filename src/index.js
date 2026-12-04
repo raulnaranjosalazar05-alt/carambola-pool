@@ -122,18 +122,23 @@ export default {
           503
         );
       }
-      if (
+        
+       if (
         round &&
         now >= round.settle_at &&
         round.status !== "settled" &&
         round.status !== "settling"
       ) {
-        ctx.waitUntil(processRoundLifecycle(env, false));
+        await processRoundLifecycle(env, false);
+        round =
+          (await getActiveRound(env.DB_BETS)) ||
+          (await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now()));
       } else if (
         round &&
         now >= round.lock_at &&
         round.status === "open"
       ) {
+
         ctx.waitUntil(
           env.DB_BETS.prepare(
             `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
@@ -298,17 +303,17 @@ export default {
             if (!liteMode) {
               const [myDeposits, myWithdrawals, myTransfers] = await Promise.all([
                 env.DB_LEDGER.prepare(
-                  `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 15`
+                  `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
                 )
                   .bind(uid)
                   .all(),
                 env.DB_LEDGER.prepare(
-                  `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 15`
+                  `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
                 )
                   .bind(uid)
                   .all(),
                 env.DB_LEDGER.prepare(
-                  `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 15`
+                  `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
                 )
                   .bind(uid)
                   .all(),
@@ -3095,7 +3100,7 @@ function renderMiniAppHtml(env) {
     .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3e63; background: #0b101b; margin-bottom: 8px; }
     .wallet-addr { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: #a7f3d0; word-break: break-all; user-select: all; }
     .stack-featured-box { padding: 13px 12px; gap: 10px; border-radius: 12px; }
-    .stack-featured-text { font-size: 13.5px; line-height: 1.4; font-weight: 600; }
+    .stack-featured-text { font-size: 14px; line-height: 1.4; font-weight: 600; }
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
     .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 2px; }
     .btn-sec { width: 100%; padding: 11px; border: none; border-radius: 11px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -3444,6 +3449,20 @@ function renderMiniAppHtml(env) {
       const sz = sizeFromWinNum(lrs.winning_number, lrs.winning_size);
       return (sz === "big" ? "Grande" : "Pequeño") + " <-> " + (col === "blue" ? "Azul" : "Rojo");
     }
+    
+ function formatDateTime(ts) {
+  if (!ts) return "";
+  const ms = Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts);
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("es-ES", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
 
       function renderTopGainBanner() {
       const gainBanner = document.getElementById("round-gain-banner");
@@ -3498,12 +3517,12 @@ function renderMiniAppHtml(env) {
 
     const POOL_OPTIONS = {
       color: [
-        { val: "red", label: "🔴 Rojo (0•2•4•6•8)", fixedPct: "190%" },
-        { val: "blue", label: "🔵 Azul (1•3•5•7•9)", fixedPct: "190%" }
+        { val: "red", label: '<span style="color:#ef4444;font-weight:700;">●</span> Rojo (0•2•4•6•8)', fixedPct: "190%" },
+        { val: "blue", label: '<span style="color:#3b82f6;font-weight:700;">●</span> Azul (1•3•5•7•9)', fixedPct: "190%" }
       ],
       size: [
-        { val: "small", label: "🔽 Pequeño (0–4)", fixedPct: "190%" },
-        { val: "big", label: "🔼 Grande (5–9)", fixedPct: "190%" }
+        { val: "small", label: '<span style="color:#4ade80;font-weight:700;">▼</span> Pequeño (0–4)', fixedPct: "190%" },
+        { val: "big", label: '<span style="color:#4ade80;font-weight:700;">▲</span> Grande (5–9)', fixedPct: "190%" }
       ]
     };
 
@@ -3514,9 +3533,11 @@ function renderMiniAppHtml(env) {
       return n <= 4 ? "small" : "big";
     }
 
-      function formatSizeEs(s) {
-      return s === "big" ? "🔼 Grande" : "🔽 Pequeño";
-    }
+    function formatSizeEs(s) {
+    return s === "big"
+    ? '<span style="color:#4ade80;font-weight:700;">▲</span> Grande'
+    : '<span style="color:#4ade80;font-weight:700;">▼</span> Pequeño';
+   }
 
     function colorFromWinNum(winNum, winningColor) {
       if (winningColor === "red" || winningColor === "blue") return winningColor;
@@ -3763,7 +3784,7 @@ async function refreshState(lite = true, silent = false) {
               '<strong style="font-size:12px;white-space:nowrap;min-width:74px;">Ronda #' + r.round_number + "</strong>" +
               '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">' +
               '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;font-weight:700;">' + r.winning_number + "</span>" +
-              '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;"><span class="dot ' + colorDotClass(col) + '"></span>' + colLabel + "</span>" +
+              '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;"><span style="color:' + (col === "blue" ? "#3b82f6" : "#ef4444") + ';font-weight:700;">●</span> ' + colLabel + "</span>" +
               '<span class="pill" style="padding:2px 7px;font-size:11px;margin:0;">' + szLabel + "</span>" +
               "</div>" +
               "</div>"
@@ -3843,9 +3864,10 @@ async function refreshState(lite = true, silent = false) {
               .filter(function (k) { return grouped[k].count > 0; })
               .map(function (k) {
                 const g = grouped[k];
-                return g.won
-                  ? '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") ✅ +" + fmtNum(g.pay) + "</span>"
-                  : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") ❌</span>";
+                  return g.won
+               ? '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ') <span style="color:#4ade80;font-weight:700;">✓</span> +' + fmtNum(g.pay) + "</span>"
+               : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") ❌</span>";
+  
               });
             prevBox.innerHTML =
               '<div style="margin-bottom:4px;color:#cbd5e1;"><strong>Ronda anterior [' + formatOutcomeEs(lrs) + "]</strong></div>" +
@@ -3889,7 +3911,7 @@ async function refreshState(lite = true, silent = false) {
           const items = labels
             .filter(function ([k]) { return sums[k] > 0; })
             .map(function ([k, name]) {
-              return '<span class="pill pill-compact">❓️ ' + name + ": " + fmtNum(sums[k]) + "</span>";
+             return '<span class="pill pill-compact">' + name + ": " + fmtNum(sums[k]) + " ❓️</span>";
             });
           betsBox.innerHTML = items.length ? items.join("") : "Ninguna aún";
         }
@@ -3913,6 +3935,7 @@ async function refreshState(lite = true, silent = false) {
                     "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> · " +
                     "<span>[" + esc(d.status || "") + "]</span>" +
                     (refShort ? '<div style="font-size:11px;color:#94a3b8;">TX: ' + esc(refShort) + "</div>" : "") +
+                    '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
                     "</div>"
                   );
                 }).join("");
@@ -3937,6 +3960,7 @@ async function refreshState(lite = true, silent = false) {
                     '<div style="font-size:11px;color:#94a3b8;">' +
                     (destShort ? "Destino: " + esc(destShort) : "") +
                     (txShort ? " · TX: " + esc(txShort) : "") +
+                    " · " + formatDateTime(w.created_at) +
                     "</div></div>"
                   );
                 }).join("");
@@ -3958,8 +3982,9 @@ async function refreshState(lite = true, silent = false) {
                     return (
                       '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                       "<strong>" + sign + absVal + " USDT BEP20</strong> · " +
-                      "<span>[" + (isIn ? "Recibida" : "Enviada") + "]</span>" +
+                      '<span style="color:#4ade80;font-weight:700;">✓</span>' +
                       (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
                       "</div>"
                     );
                   }).join("");
@@ -4001,14 +4026,9 @@ function updateClock() {
     if (roundData.status === "open") {
       stopSettleBurst();
     }
-  } else {
-    const elapsedAfterSettle = Math.max(0, -remainingMs);
-    const intoNextCycleMs = elapsedAfterSettle % (ROUND_SECONDS * 1000);
-    secsLeft = ROUND_SECONDS - Math.floor(intoNextCycleMs / 1000);
-    if (secsLeft <= 0) secsLeft = ROUND_SECONDS;
-    if (secsLeft > ROUND_SECONDS) secsLeft = ROUND_SECONDS;
-    isLocked = false;
-
+    } else {
+    secsLeft = 0;
+    isLocked = true;
     startSettleBurst(roundData.round_id);
   }
 
