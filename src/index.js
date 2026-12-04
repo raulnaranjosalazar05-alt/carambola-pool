@@ -93,7 +93,12 @@ const ADMIN_TELEGRAM_IDS = new Set([6985217869]);
 
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
+    let url;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
 
     if (request.method === "GET" && (url.pathname === "/app" || url.pathname === "/app/")) {
       return new Response(renderMiniAppHtml(env), {
@@ -224,14 +229,36 @@ export default {
           );
         }
 
-            const u = await env.DB_CORE.prepare(
+           let userRow = await env.DB_CORE.prepare(
             `SELECT telegram_id, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings
              FROM users WHERE telegram_id = ?`
           )
             .bind(uid)
             .first();
 
-          if (u) {
+          if (!userRow) {
+            const safeFirst = sanitizeDisplayName(verified.user.first_name || "Admin");
+            const safeUser =
+              typeof verified.user.username === "string" && verified.user.username.trim()
+                ? verified.user.username.trim()
+                : null;
+            await env.DB_CORE.prepare(
+              `INSERT OR IGNORE INTO users
+                (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings, status, created_at, updated_at)
+               VALUES (?, ?, ?, NULL, NULL, 0, 0, 0, 0, 0, 'active', ?, ?)`
+            )
+              .bind(uid, safeUser, safeFirst, now, now)
+              .run();
+
+            userRow = await env.DB_CORE.prepare(
+              `SELECT telegram_id, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings
+               FROM users WHERE telegram_id = ?`
+            )
+              .bind(uid)
+              .first();
+          }
+
+          if (userRow) {
             const [myBetsRes, refCounts] = await Promise.all([
               env.DB_BETS.prepare(
                 `SELECT pool, selection, amount, status, payout_amount FROM bets WHERE round_id = ? AND telegram_id = ?`
@@ -291,9 +318,8 @@ export default {
               transfers = myTransfers.results || [];
             }
 
-
-            const l1Earnings = round4(u.ref_l1_earnings);
-            const l2Earnings = round4(u.ref_l2_earnings);
+            const l1Earnings = round4(userRow.ref_l1_earnings);
+            const l2Earnings = round4(userRow.ref_l2_earnings);
             const totalRefEarnings = round4(l1Earnings + l2Earnings);
             const formattedLastRoundSummary = lastRoundSummary
               ? {
@@ -303,9 +329,9 @@ export default {
               : null;
 
             userState = {
-              telegram_id: u.telegram_id,
-              balance: round4(u.balance),
-              locked_balance: round4(u.locked_balance),
+              telegram_id: userRow.telegram_id,
+              balance: round4(userRow.balance),
+              locked_balance: round4(userRow.locked_balance),
               referral_earnings: totalRefEarnings,
               referrals: {
                 l1_count: Number(l1CountRow?.cnt || 0),
@@ -314,7 +340,7 @@ export default {
                 l2_earnings: l2Earnings,
                 total_earnings: totalRefEarnings,
               },
-               last_round_summary: formattedLastRoundSummary,
+              last_round_summary: formattedLastRoundSummary,
 
               withdrawn_24h: round4(used24h),
               remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - used24h)),
@@ -491,11 +517,6 @@ async function ensureHouseAdminRefFeesTable(env) {
 }
 
 async function getHouseProfitSummary(env) {
-  await ensureHouseWithdrawalsTable(env);
-  await ensureHouseTransferFeesTable(env);
-  await ensureHouseRetiroFeesTable(env);
-  await ensureHouseAdminRefFeesTable(env);
-
   const earnedRow = await env.DB_HISTORY.prepare(
     `SELECT COALESCE(ROUND(SUM(house_commission), 4), 0) AS total_earned FROM round_history`
   ).first();
@@ -602,13 +623,13 @@ async function maybeSweepDailyHouseProfit(env) {
     return;
   }
 
-  const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
+    const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
   const bnbBal = await getHotWalletBnbBalance(env);
 
-    if (bnbBal === null || bnbBal < MIN_BNB_GAS_BUFFER) {
+  if (bnbBal === null || bnbBal < MIN_BNB_GAS_BUFFER) {
     await notifyAdmins(env.BOT_TOKEN, {
       text:
-        `⛽ <b>Aviso de Gas (BNB)</b>\n\n` +
+        `⛽ <b>Aviso de GAS (BNB)</b>\n\n` +
         `La wallet caliente tiene <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "saldo no disponible"}</b> (margen mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>).\n` +
         `Ganancia pendiente de envío: <b>${summary.availableProfit.toFixed(4)} ${escapeHtml(WALLET_METHOD)}</b>.\n` +
         `Recarga BNB para completar el envío diario a <code>${escapeHtml(coldDest)}</code>.`,
@@ -617,13 +638,23 @@ async function maybeSweepDailyHouseProfit(env) {
     return;
   }
 
-    const hotUsdtBal = await getHotWalletUsdtBalance(env);
+  const hotUsdtBal = await getHotWalletUsdtBalance(env);
   if (hotUsdtBal === null || hotUsdtBal <= 0) {
     await notifyAdmins(env.BOT_TOKEN, {
       text:
-        `⚠️ <b>Envío Diario Omitido — Sin USDT en Wallet Caliente</b>\n\n` +
+        `⚠️ <b>Envío diario omitido — Sin USDT en Wallet Caliente</b>\n\n` +
         `Ganancia registrada disponible: <b>${summary.availableProfit.toFixed(4)} ${escapeHtml(WALLET_METHOD)}</b>.\n` +
         `Saldo real en wallet caliente: <b>${hotUsdtBal !== null ? hotUsdtBal.toFixed(4) : "0.00"} ${escapeHtml(WALLET_METHOD)}</b>.`,
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  if (!/^0x[a-fA-F0-9]{40}$/.test(coldDest)) {
+    await notifyAdmins(env.BOT_TOKEN, {
+      text:
+        `⚠️ <b>Envío diario omitido — Wallet Fría Inválida</b>\n\n` +
+        `Revisa <code>COLD_WALLET_ADDRESS</code> (debe ser una dirección 0x... de 42 caracteres).`,
       parse_mode: "HTML",
     });
     return;
@@ -910,7 +941,7 @@ async function handleTelegramUpdate(update, env) {
   let existingUser = null;
   let refL2 = null;
 
-  if (refL1) {
+    if (refL1) {
     const rows = await env.DB_CORE.prepare(
       `SELECT telegram_id, referrer_l1 FROM users WHERE telegram_id IN (?, ?)`
     )
@@ -926,8 +957,16 @@ async function handleTelegramUpdate(update, env) {
     if (!l1Exists) {
       refL1 = null;
       refL2 = null;
+      if (!existingUser) {
+        existingUser = await env.DB_CORE.prepare(
+          `SELECT telegram_id FROM users WHERE telegram_id = ?`
+        )
+          .bind(telegramId)
+          .first();
+      }
     }
   } else {
+
     existingUser = await env.DB_CORE.prepare(
       `SELECT telegram_id FROM users WHERE telegram_id = ?`
     )
@@ -935,14 +974,15 @@ async function handleTelegramUpdate(update, env) {
       .first();
   }
 
-  if (!existingUser) {
+    if (!existingUser) {
     await env.DB_CORE.prepare(
       `INSERT OR IGNORE INTO users
-        (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'active', ?, ?)`
+        (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 'active', ?, ?)`
     )
       .bind(telegramId, username, firstName, refL1, refL2, now, now)
       .run();
+
     } else {
     if (refL1) {
       await env.DB_CORE.prepare(
@@ -1403,14 +1443,13 @@ async function handleAutoWithdraw(request, env) {
       ),
     ]);
           if (feeAmount > 0) {
-            await ensureHouseRetiroFeesTable(env);
             await env.DB_HISTORY.prepare(
               `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)`
-            )
+             )
               .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
               .run();
-          }
+            }
 
     try {
       await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
@@ -1433,7 +1472,7 @@ async function handleAutoWithdraw(request, env) {
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
 
-    // Comprobar si la tx ya entró a BSC pese al error o timeout del RPC
+  // Comprobar si la tx ya entró a BSC pese al error o timeout del RPC
     if (expectedTxHash) {
       for (let i = 0; i < 2; i++) {
         try {
@@ -1462,16 +1501,15 @@ async function handleAutoWithdraw(request, env) {
                 settledAt
               ),
             ]);
-            
-     if (feeAmount > 0) {
-    await ensureHouseRetiroFeesTable(env);
-    await env.DB_HISTORY.prepare(
-      `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
-      .run();
-  }
+
+            if (feeAmount > 0) {
+              await env.DB_HISTORY.prepare(
+                `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+              )
+                .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
+                .run();
+            }
 
             try {
               await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
@@ -1595,8 +1633,8 @@ async function handleInternalTransfer(request, env) {
     );
   }
 
-  const recipientUser = await env.DB_CORE.prepare(
-    `SELECT telegram_id, first_name, status FROM users WHERE telegram_id = ?`
+    const recipientUser = await env.DB_CORE.prepare(
+    `SELECT telegram_id, username, first_name, status FROM users WHERE telegram_id = ?`
   )
     .bind(recipientId)
     .first();
@@ -1701,10 +1739,10 @@ async function handleInternalTransfer(request, env) {
       `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
        VALUES (?, ?, 'transfer_out', ?, ?, ?, ?, ?)`
     ).bind(
-      `TOUT_${transferId}`,
+            `TOUT_${transferId}`,
       senderId,
       -amount,
-      round4(senderBalAfter + feeAmount),
+      senderBalAfter,
       transferId,
       `Transferencia enviada a ID ${recipientId}`,
       now
@@ -1754,7 +1792,6 @@ async function handleInternalTransfer(request, env) {
 
   if (feeAmount > 0) {
   try {
-    await ensureHouseTransferFeesTable(env);
     await env.DB_HISTORY.prepare(
       `INSERT OR IGNORE INTO house_transfer_fees (fee_id, transfer_id, sender_id, recipient_id, transfer_amount, fee_amount, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -1776,6 +1813,7 @@ async function handleInternalTransfer(request, env) {
     transfer_id: transferId,
     recipient_id: recipientId,
     recipient_name: sanitizeDisplayName(recipientUser.first_name),
+    recipient_username: recipientUser.username ? `@${recipientUser.username}` : null,
     amount,
     fee_amount: feeAmount,
     total_debited: totalDebit,
@@ -2646,7 +2684,6 @@ async function settleRound(round, env) {
       const totalRef = round4(l1Add + l2Add);
       if (totalRef <= 0) continue;
       if (ADMIN_TELEGRAM_IDS.has(Number(refId)) && totalRef > 0) {
-        await ensureHouseAdminRefFeesTable(env);
         await env.DB_HISTORY.prepare(
           `INSERT INTO house_admin_ref_fees (ref_fee_id, round_id, admin_id, amount, created_at)
            VALUES (?, ?, ?, ?, ?)`
@@ -2997,7 +3034,9 @@ function renderMiniAppHtml(env) {
     input:focus { outline: none; border-color: #3b82f6; }
     .fixed-method { padding: 9px 11px; border-radius: 10px; border: 1px solid #263859; background: #0e1626; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
     .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3e63; background: #0b101b; margin-bottom: 8px; }
-    .wallet-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: #a7f3d0; word-break: break-all; user-select: all; }
+    .wallet-addr { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: #a7f3d0; word-break: break-all; user-select: all; }
+    .stack-featured-box { padding: 13px 12px; gap: 10px; border-radius: 12px; }
+    .stack-featured-text { font-size: 13.5px; line-height: 1.4; font-weight: 600; }
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
     .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 2px; }
     .btn-sec { width: 100%; padding: 11px; border: none; border-radius: 11px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -3143,28 +3182,29 @@ function renderMiniAppHtml(env) {
 
     <div id="form-deposit">
       <div class="fixed-method">Depósito mínimo: 1 USDT • Red BEP20</div>
-      <div class="wallet-box">
-        <span id="deposit-address-text" class="wallet-addr">${depAddr}</span>
+        <div class="wallet-box stack-featured-box">
+        <span id="deposit-address-text" class="wallet-addr stack-featured-text">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
       <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
       <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito automático</button>
     </div>
 
-    <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 • Red: USDT BEP20</div>
+     <div id="form-withdraw" style="display:none;">
+      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 [USDT BEP20] • Comisión: 1%</div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
+      <p style="font-size:11.5px;color:#94a3b8;margin-top:0;">Comisión del 1% del monto retirado.</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5 a 50)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
    <div id="form-transfer" style="display:none;">
-    <div class="fixed-method">Mín. 1 - Máx. 50 • Comisión del 1% al remitente</div>
+    <div class="fixed-method">Mín. 1 - Máx. 50 USDT BEP20 • Comisión del 1% al remitente</div>
     <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
    <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
-   <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir (ej. 1)" />
-   <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia</button>
+   <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
+   <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
    </div>
 
     <div id="wallet-feedback" class="status-msg"></div>
@@ -3179,10 +3219,10 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div id="sec-refs" class="card" style="display:none;">
-    <h2>Referidos (2 Niveles: L1 y L2)</h2>
+    <h2>Referidos (2 niveles)</h2>
     <p id="ref-earnings-view">Ganancias totales por referidos: 0.00</p>
-    <div class="wallet-box">
-      <span id="ref-link-text" class="wallet-addr">https://t.me/${botUsername}?start=ref_0</span>
+     <div class="wallet-box stack-featured-box">
+      <span id="ref-link-text" class="wallet-addr stack-featured-text">https://t.me/${botUsername}?start=ref_0</span>
       <button id="btn-copy-ref" type="button" class="btn-copy">Copiar</button>
     </div>
 
@@ -3201,8 +3241,8 @@ function renderMiniAppHtml(env) {
 
     <div class="info-box">
       <strong>¿Cómo funciona?</strong><br/>
-      • <b>Nivel 1 (L1):</b> Ganas <b>1.5%</b> sobre las apuestas de quienes entran directo con tu enlace de referencia.<br/>
-      • <b>Nivel 2 (L2):</b> Ganas <b>1.0%</b> sobre las apuestas de quienes inviten tus referidos de Nivel 1.<br/>
+      • <b>Nivel 1:</b> Ganas <b>1.5%</b> sobre las apuestas de quienes entran directo con tu enlace de referencia.<br/>
+      • <b>Nivel 2:</b> Ganas <b>1.0%</b> sobre las apuestas de quienes inviten tus referidos de Nivel 1.<br/>
       • Las comisiones se acreditan automáticamente a tu saldo al liquidarse cada ronda.
     </div>
     <div id="ref-feedback" class="status-msg"></div>
@@ -3231,6 +3271,9 @@ function renderMiniAppHtml(env) {
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
+    function getFreshInitData() {
+  return (tg && tg.initData) || (typeof initData === "string" ? initData : "") || "";
+}
     const BOT_USER = "${botUsername}";
     if (tg) { tg.ready(); tg.expand(); }
 
@@ -3239,8 +3282,8 @@ function renderMiniAppHtml(env) {
       ? "👤 Jugador: " + (u.first_name || "") + " (🆔️ " + u.id + ")"
       : "Ábrelo desde @CarambolaPool_bot";
 
-    if (u && u.id) {
-      document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=" + u.id;
+        if (u && u.id) {
+      document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=ref_" + u.id;
     }
 
     const RAW_CHANNEL = ${JSON.stringify(channel)};
@@ -3335,7 +3378,6 @@ function renderMiniAppHtml(env) {
 
     let currentPool = "color";
     let currentSelection = "red";
-    let shownSettledRoundId = null;
     let activeBannerSummary = null;
 
      function formatOutcomeEs(lrs) {
@@ -3416,7 +3458,6 @@ function renderMiniAppHtml(env) {
       function formatSizeEs(s) {
       return s === "big" ? "🔼 Grande" : "🔽 Pequeño";
     }
-
 
     function colorFromWinNum(winNum, winningColor) {
       if (winningColor === "red" || winningColor === "blue") return winningColor;
@@ -3601,7 +3642,8 @@ async function refreshState(lite = true, silent = false) {
     isRefreshing = true;
     try {
       const tBefore = Date.now();
-      const headers = initData ? { "X-Telegram-Init-Data": initData } : {};
+      const currentInitData = getFreshInitData();
+      const headers = currentInitData ? { "X-Telegram-Init-Data": currentInitData } : {};
       const endpoint = lite ? "/api/state?lite=1" : "/api/state";
       const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
       const tAfter = Date.now();
@@ -3932,7 +3974,7 @@ function updateClock() {
       const res = await fetch("/api/bet", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: initData, pool: currentPool, selection: currentSelection, amount: amount })
+        body: JSON.stringify({ initData: getFreshInitData(), pool: currentPool, selection: currentSelection, amount: amount })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -3966,7 +4008,7 @@ function updateClock() {
       const res = await fetch("/api/wallet/deposit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: initData, tx_reference: tx_reference })
+        body: JSON.stringify({ initData: getFreshInitData(), tx_reference: tx_reference })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -3994,7 +4036,7 @@ function updateClock() {
       const res = await fetch("/api/wallet/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: initData, amount: amount, destination: destination })
+        body: JSON.stringify({ initData: getFreshInitData(), amount: amount, destination: destination })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -4023,7 +4065,7 @@ function updateClock() {
       const res = await fetch("/api/wallet/transfer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: initData, recipient_id: recipient_id, amount: amount })
+        body: JSON.stringify({ initData: getFreshInitData(), recipient_id: recipient_id, amount: amount })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -4031,12 +4073,16 @@ function updateClock() {
         return;
       }
       document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance);
+        const quien = data.recipient_username
+        ? (data.recipient_name ? data.recipient_name + " (" + data.recipient_username + ")" : data.recipient_username)
+        : (data.recipient_name || "Usuario");
       setWalletFeedback(
-        "Has transferido " + fmtNum(data.amount) + " a " + (data.recipient_name || data.recipient_id) +
-        " (" + data.recipient_id + ") • Comisión 1%: -" + fmtNum(data.fee_amount || 0),
+        "Has transferido " + fmtNum(data.amount) + " a " + quien +
+        " [ID " + data.recipient_id + "] • Comisión 1%: -" + fmtNum(data.fee_amount || 0),
         "#86efac",
         4500
       );
+
       document.getElementById("trf-recipient").value = "";
       document.getElementById("trf-amount").value = "";
       await refreshState(false, false);
