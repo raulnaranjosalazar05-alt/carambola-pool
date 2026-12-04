@@ -1733,18 +1733,36 @@ async function handleInternalTransfer(request, env) {
 
   const senderBalAfter = round4(senderAfterRow?.balance ?? 0);
   const recipientBalAfter = round4(recipientAfterRow?.balance ?? amount);
+  const senderUser = await env.DB_CORE.prepare(
+    `SELECT telegram_id, username, first_name FROM users WHERE telegram_id = ?`
+  )
+    .bind(senderId)
+    .first();
 
-  const ledgerBatch = [
+  const formatUserLabel = (u, fallbackId) => {
+    const cleanName = sanitizeDisplayName(u?.first_name || "");
+    const hasCustomName = cleanName && cleanName !== "Jugador";
+    const handle = u?.username ? `@${u.username}` : null;
+    if (hasCustomName && handle) return `${cleanName} (${handle}) · ID ${fallbackId}`;
+    if (hasCustomName) return `${cleanName} · ID ${fallbackId}`;
+    if (handle) return `${handle} · ID ${fallbackId}`;
+    return `ID ${fallbackId}`;
+  };
+
+  const recipientLabel = formatUserLabel(recipientUser, recipientId);
+  const senderLabel = formatUserLabel(senderUser, senderId);
+
+    const ledgerBatch = [
     env.DB_LEDGER.prepare(
       `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
        VALUES (?, ?, 'transfer_out', ?, ?, ?, ?, ?)`
     ).bind(
-            `TOUT_${transferId}`,
+      `TOUT_${transferId}`,
       senderId,
       -amount,
       senderBalAfter,
       transferId,
-      `Transferencia enviada a ID ${recipientId}`,
+      `Transferencia enviada a ${recipientLabel}`,
       now
     ),
     env.DB_LEDGER.prepare(
@@ -1756,7 +1774,7 @@ async function handleInternalTransfer(request, env) {
       amount,
       recipientBalAfter,
       transferId,
-      `Transferencia recibida de ID ${senderId}`,
+      `Transferencia recibida de ${senderLabel}`,
       now
     ),
   ];
@@ -2265,6 +2283,22 @@ function timingSafeEqualHex(a, b) {
 
 async function processRoundLifecycle(env, allowTimers) {
   const now = Date.now();
+
+  // 1) Recuperar cualquier ronda anterior que haya quedado atascada en 'settling' (>10s) o vencida sin liquidar
+  const stuckRoundsRes = await env.DB_BETS.prepare(
+    `SELECT * FROM rounds
+     WHERE (status = 'settling' AND settle_at <= ?)
+        OR (status IN ('open', 'locked') AND settle_at <= ?)
+     ORDER BY round_number ASC
+     LIMIT 3`
+  )
+    .bind(now - 10_000, now)
+    .all();
+
+  for (const stuck of stuckRoundsRes.results || []) {
+    await settleRound(stuck, env, stuck.status === "settling");
+  }
+
   let round = await getActiveRound(env.DB_BETS);
 
   if (!round) {
@@ -2451,29 +2485,33 @@ function pickCoherentWinningNumber(optionTotals) {
   return candidates[secureRandomInt(0, candidates.length - 1)];
 }
 
-async function settleRound(round, env) {
-  const claimRes = await env.DB_BETS.prepare(
-    `UPDATE rounds SET status = 'settling' WHERE round_id = ? AND status IN ('open', 'locked')`
-  )
-    .bind(round.round_id)
-    .run();
-
-  if ((claimRes?.meta?.changes ?? 0) === 0) {
-    return;
-  }
-
+async function settleRound(round, env, allowResumeSettling = false) {
   const alreadySettled = await env.DB_HISTORY.prepare(
     `SELECT round_id FROM round_history WHERE round_id = ?`
   )
     .bind(round.round_id)
     .first();
 
-    if (alreadySettled) {
+  if (alreadySettled) {
     await env.DB_BETS.prepare(
-      `UPDATE rounds SET status = 'settled' WHERE round_id = ?`
+      `UPDATE rounds SET status = 'settled' WHERE round_id = ? AND status != 'settled'`
     )
       .bind(round.round_id)
       .run();
+    return;
+  }
+
+  const allowedStatuses = allowResumeSettling
+    ? `('open', 'locked', 'settling')`
+    : `('open', 'locked')`;
+
+  const claimRes = await env.DB_BETS.prepare(
+    `UPDATE rounds SET status = 'settling' WHERE round_id = ? AND status IN ${allowedStatuses}`
+  )
+    .bind(round.round_id)
+    .run();
+
+  if ((claimRes?.meta?.changes ?? 0) === 0) {
     return;
   }
 
@@ -2483,15 +2521,36 @@ async function settleRound(round, env) {
     await sleep(waitBeforeCreditMs);
   }
 
-  const betsRes = await env.DB_BETS.prepare(
+    const betsRes = await env.DB_BETS.prepare(
     `SELECT * FROM bets WHERE round_id = ? AND status = 'pending'`
   )
     .bind(round.round_id)
     .all();
 
-  const bets = betsRes.results || [];
+  let bets = betsRes.results || [];
+
+  // Si no hay apuestas 'pending', comprobar si hay apuestas ya resueltas ('won'/'lost') sin comisiones acreditadas aún
+  if (bets.length === 0) {
+    const settledBetsRes = await env.DB_BETS.prepare(
+      `SELECT * FROM bets WHERE round_id = ? AND status IN ('won', 'lost')`
+    )
+      .bind(round.round_id)
+      .all();
+
+    const settledBets = settledBetsRes.results || [];
+    const existingRefLedger = await env.DB_LEDGER.prepare(
+      `SELECT entry_id FROM ledger_entries WHERE reference_id = ? AND type = 'referral_commission' LIMIT 1`
+    )
+      .bind(round.round_id)
+      .first();
+
+    if (settledBets.length > 0 && !existingRefLedger) {
+      bets = settledBets;
+    }
+  }
 
   const SCALE = 10000n; // 1.0000 = 10000n (4 decimales exactos)
+
   const toTt = (val) => BigInt(Math.round((Number(val) || 0) * 10000));
   const ttToNum4 = (tt) => Number(tt) / 10000;
 
