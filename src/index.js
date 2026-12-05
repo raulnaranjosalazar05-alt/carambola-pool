@@ -39,6 +39,8 @@ async function getCachedPublicState(loadFreshPublicState) {
 
 const lockedRoundIds = new Set();
 let adminRefTableReady = false;
+const precalculatingRoundIds = new Set();
+const CHANNEL_PUBLISH_DELAY_MS = 1000;
 const USER_META_CACHE_TTL_MS = 2500;
 const userMetaCache = new Map();
 
@@ -65,7 +67,7 @@ function triggerBackgroundRoundSettlement(env, ctx) {
 
   const task = (async () => {
     try {
-      await processRoundLifecycle(env, false);
+      await processRoundLifecycle(env, false, ctx);
     } finally {
       settlingPromises.delete("active");
     }
@@ -160,9 +162,11 @@ export default {
           .catch(() => {});
 
         triggerBackgroundRoundSettlement(env, ctx);
-      } else if (
+      
+       } else if (
         round &&
         now >= round.lock_at &&
+        now < round.settle_at &&
         round.status === "open" &&
         !lockedRoundIds.has(round.round_id)
       ) {
@@ -173,11 +177,14 @@ export default {
         }
 
         ctx.waitUntil(
-          env.DB_BETS.prepare(
-            `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
-          )
-            .bind(round.round_id)
-            .run()
+          (async () => {
+            await env.DB_BETS.prepare(
+              `UPDATE rounds SET status = 'locked' WHERE round_id = ? AND status = 'open'`
+            )
+              .bind(round.round_id)
+              .run();
+            await precomputeRoundOutcomeInRow(env.DB_BETS, round);
+          })()
         );
       }
 
@@ -186,9 +193,9 @@ export default {
        const publicData = await getCachedPublicState(async () => {
         const [totals, recentRows] = await Promise.all([
           getRoundPoolTotals(env.DB_BETS, round.round_id),
-          env.DB_HISTORY.prepare(
+           env.DB_BETS.prepare(
             `SELECT round_number, winning_number, winning_size, winning_color, total_volume, settled_at
-             FROM round_history ORDER BY round_number DESC LIMIT 10`
+             FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 10`
           ).all(),
         ]);
         return {
@@ -486,7 +493,7 @@ remaining_transfer_24h:
         async scheduled(event, env, ctx) {
       ctx.waitUntil(
         (async () => {
-          await processRoundLifecycle(env, true);
+           await processRoundLifecycle(env, true, ctx);
           const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
           if (event?.cron === dailySweepCron) {
             await maybeSweepDailyHouseProfit(env);
@@ -2576,7 +2583,7 @@ function timingSafeEqualHex(a, b) {
 }
 /* ==================== MOTOR DE RONDAS (3 MIN / BLOQUEO 10S / CONTEO DESDE 0) ==================== */
 
-async function processRoundLifecycle(env, _allowTimers = false) {
+async function processRoundLifecycle(env, _allowTimers = false, ctx = null) {
   const now = Date.now();
 
   // 1) Recuperar rondas vencidas o atascadas en 'settling' (>10s)
@@ -2591,7 +2598,7 @@ async function processRoundLifecycle(env, _allowTimers = false) {
     .all();
 
   for (const stuck of stuckRoundsRes.results || []) {
-    await settleRound(stuck, env, stuck.status === "settling");
+    await settleRound(stuck, env, stuck.status === "settling", ctx);
   }
 
   let round = await getActiveRound(env.DB_BETS);
@@ -2601,7 +2608,7 @@ async function processRoundLifecycle(env, _allowTimers = false) {
     return { action: "opened", round_number: round.round_number };
   }
 
-  // 2) Bloquear apuestas en los últimos 10s sin dormir el Worker
+  // 2) Bloquear apuestas y precalcular resultado en los últimos 10s
   if (now >= round.lock_at && now < round.settle_at) {
     if (round.status === "open") {
       await env.DB_BETS.prepare(
@@ -2610,7 +2617,8 @@ async function processRoundLifecycle(env, _allowTimers = false) {
         .bind(round.round_id)
         .run();
     }
-    return { action: "locked_waiting_settle", round_number: round.round_number };
+    await precomputeRoundOutcomeInRow(env.DB_BETS, round);
+    return { action: "locked_precomputed", round_number: round.round_number };
   }
 
   // 3) Si ya pasó settle_at, liquidar y abrir la siguiente ronda
@@ -2623,7 +2631,7 @@ async function processRoundLifecycle(env, _allowTimers = false) {
         .run();
     }
 
-    await settleRound(round, env, round.status === "settling");
+    await settleRound(round, env, round.status === "settling", ctx);
     const nextRound = await ensureOpenRound(env.DB_BETS, env.DB_HISTORY, Date.now());
     return {
       action: "settled_and_opened",
@@ -2757,7 +2765,97 @@ function pickCoherentWinningNumber(optionTotals) {
   return candidates[secureRandomInt(0, candidates.length - 1)];
 }
 
-async function settleRound(round, env, allowResumeSettling = false) {
+async function precomputeRoundOutcomeInRow(dbBets, round) {
+  if (!round || !round.round_id) return null;
+
+  const hasSavedOutcome =
+    Number.isInteger(Number(round.winning_number)) &&
+    (round.winning_color === "red" || round.winning_color === "blue") &&
+    (round.winning_size === "small" || round.winning_size === "big");
+
+  if (hasSavedOutcome) {
+    return {
+      winNum: Number(round.winning_number),
+      winColor: round.winning_color,
+      winSize: round.winning_size,
+    };
+  }
+
+  if (precalculatingRoundIds.has(round.round_id)) {
+    return null;
+  }
+  precalculatingRoundIds.add(round.round_id);
+  if (precalculatingRoundIds.size > 200) {
+    precalculatingRoundIds.clear();
+    precalculatingRoundIds.add(round.round_id);
+  }
+
+  try {
+    const freshRound = await dbBets
+      .prepare(
+        `SELECT round_id, status, winning_number, winning_color, winning_size
+         FROM rounds WHERE round_id = ?`
+      )
+      .bind(round.round_id)
+      .first();
+
+    if (!freshRound || freshRound.status === "settled") return null;
+
+    const alreadySaved =
+      Number.isInteger(Number(freshRound.winning_number)) &&
+      (freshRound.winning_color === "red" || freshRound.winning_color === "blue") &&
+      (freshRound.winning_size === "small" || freshRound.winning_size === "big");
+
+    if (alreadySaved) {
+      return {
+        winNum: Number(freshRound.winning_number),
+        winColor: freshRound.winning_color,
+        winSize: freshRound.winning_size,
+      };
+    }
+
+    const betsRes = await dbBets
+      .prepare(
+        `SELECT pool, selection, amount FROM bets WHERE round_id = ? AND status = 'pending'`
+      )
+      .bind(round.round_id)
+      .all();
+
+    const optionTotals = {
+      color: new Map(),
+      size: new Map(),
+    };
+
+    for (const bet of betsRes.results || []) {
+      const amt = round4(Number(bet.amount) || 0);
+      if (optionTotals[bet.pool]) {
+        const prev = optionTotals[bet.pool].get(bet.selection) || 0;
+        optionTotals[bet.pool].set(bet.selection, round4(prev + amt));
+      }
+    }
+
+    const winNum = pickCoherentWinningNumber(optionTotals);
+    const winColor = getColorFromNumber(winNum);
+    const winSize = getSizeFromNumber(winNum);
+
+    await dbBets
+      .prepare(
+        `UPDATE rounds
+         SET winning_number = COALESCE(winning_number, ?),
+             winning_color = COALESCE(winning_color, ?),
+             winning_size = COALESCE(winning_size, ?)
+         WHERE round_id = ? AND status IN ('open', 'locked', 'settling')`
+      )
+      .bind(winNum, winColor, winSize, round.round_id)
+      .run();
+
+    return { winNum, winColor, winSize };
+  } finally {
+    precalculatingRoundIds.delete(round.round_id);
+  }
+}
+
+async function settleRound(round, env, allowResumeSettling = false, ctx = null) {
   const alreadySettled = await env.DB_HISTORY.prepare(
     `SELECT round_id FROM round_history WHERE round_id = ?`
   )
@@ -3174,28 +3272,40 @@ async function settleRound(round, env, allowResumeSettling = false) {
   publicStateCache.expiresAt = 0;
   userMetaCache.clear();
 
-  let channelMsgId = null;
-  try {
-    channelMsgId = await publishRoundResultToChannel(env, {
-      roundNumber: round.round_number,
-      winNum,
-      winColor,
-      winSize,
-      totalVolume,
-      totalPayout,
-    });
-    if (channelMsgId) {
-      await env.DB_HISTORY.prepare(
-        `UPDATE round_history SET channel_message_id = ? WHERE round_id = ?`
-      )
-        .bind(channelMsgId, round.round_id)
-        .run();
+    const channelPayload = {
+    roundId: round.round_id,
+    roundNumber: round.round_number,
+    winNum,
+    winColor,
+    winSize,
+    totalVolume,
+    totalPayout,
+  };
+
+  const publishTask = (async () => {
+    await sleep(CHANNEL_PUBLISH_DELAY_MS);
+    try {
+      const channelMsgId = await publishRoundResultToChannel(env, channelPayload);
+      if (channelMsgId) {
+        await env.DB_HISTORY.prepare(
+          `UPDATE round_history SET channel_message_id = ? WHERE round_id = ?`
+        )
+          .bind(channelMsgId, channelPayload.roundId)
+          .run()
+          .catch(() => {});
+      }
+    } catch (err) {
+      await notifyAdmins(env.BOT_TOKEN, {
+        text: `⚠️ <b>Fallo la publicación de la Ronda #${channelPayload.roundNumber}</b>: <code>${escapeHtml(err?.message || "error")}</code>`,
+        parse_mode: "HTML",
+      }).catch(() => {});
     }
-  } catch (err) {
-    await notifyAdmins(env.BOT_TOKEN, {
-      text: `⚠️ <b>Fallo publicación Ronda #${round.round_number}</b>: <code>${escapeHtml(err?.message || "error")}</code>`,
-      parse_mode: "HTML",
-    });
+  })();
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(publishTask);
+  } else {
+    await publishTask;
   }
 }
 
@@ -4017,9 +4127,9 @@ function startSettleBurst(roundId) {
   burstTriggeredForRoundId = roundId || null;
   settlePollAttempts = 0;
 
-  const baseMs = hasActiveRoundBets ? 1400 : 3200;
-  const jitterMs = Math.floor(Math.random() * 400);
-  const maxAttempts = hasActiveRoundBets ? 12 : 5;
+  const baseMs = hasActiveRoundBets ? 750 : 1200;
+  const jitterMs = Math.floor(Math.random() * 200);
+  const maxAttempts = hasActiveRoundBets ? 16 : 8;
 
   settlePollTimer = setInterval(function () {
     if (typeof document !== "undefined" && document.hidden) return;
@@ -4349,10 +4459,13 @@ function updateClock() {
     if (roundData.status === "open") {
       stopSettleBurst();
     }
-    } else {
+  } else {
     secsLeft = 0;
     isLocked = true;
     startSettleBurst(roundData.round_id);
+    if (!isRefreshing && !refreshInFlight) {
+      refreshState(true, true);
+    }
   }
 
   document.getElementById("round-info").textContent =
