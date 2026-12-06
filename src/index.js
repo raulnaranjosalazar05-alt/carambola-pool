@@ -3768,7 +3768,7 @@ function renderMiniAppHtml(env) {
       <button type="button" class="opt amt-btn" data-amt="1">1</button>
     </div>
 
-    <button id="btn-place-bet" type="button" class="btn-bet">Confirmar Apuesta</button>
+    <button id="btn-place-bet" type="button" class="btn-bet">Confirmar apuesta</button>
     <div id="bet-feedback" class="status-msg"></div>
 
     <p style="margin-top:12px;"><strong>Apuestas activas:</strong></p>
@@ -3785,7 +3785,7 @@ function renderMiniAppHtml(env) {
  </div>
 
     <div id="form-deposit">
-      <div class="fixed-method">Depósito mínimo: 1 USDT BEP20</div>
+      <div class="fixed-method">Depósito mínimo: 1 USDT BEP20 (BSC)</div>
         <div class="wallet-box stack-featured-box">
         <span id="deposit-address-text" class="wallet-addr stack-featured-text">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
@@ -3795,16 +3795,16 @@ function renderMiniAppHtml(env) {
     </div>
 
      <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 USDT • Comisión: 1%</div>
-      <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
-      <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5 a 50)" />
-      <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
+      <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Comisión aplicable: 1% </div>
+      <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
+      <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
+      <input id="wdr-dest" type="text" placeholder="Dirección 0x... de retiro USDT BEP20" />
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
    <div id="form-transfer" style="display:none;">
     <div class="fixed-method">Mín. 1 - Máx. 50 USDT • Comisión del 1% al remitente</div>
-    <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
+    <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
    <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
    <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
    <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
@@ -4594,11 +4594,11 @@ function updateClock() {
     "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s";
 
   if (isLocked) {
-    badge.textContent = "🛑 Apuestas bloqueadas (10s)";
+    badge.textContent = "🛑 Mercado bloqueado";
     badge.className = "badge locked";
     btn.disabled = true;
   } else {
-    badge.textContent = "🟢 Apuestas abiertas";
+    badge.textContent = "🟢 Mercado abierto";
     badge.className = "badge";
     btn.disabled = false;
   }
