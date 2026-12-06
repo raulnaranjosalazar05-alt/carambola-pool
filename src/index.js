@@ -19,22 +19,28 @@ const POOL_OPTIONS = {
 // --- CACHÉ CORTA PARA ESTADO PÚBLICO (/api/state) ---
 const PUBLIC_STATE_CACHE_TTL_MS = 1800;
 let publicStateCache = {
+  roundId: null,
   expiresAt: 0,
   payload: null,
 };
 
-async function getCachedPublicState(loadFreshPublicState) {
+async function getCachedPublicState(roundId, loadFreshPublicState) {
   const now = Date.now();
-  if (publicStateCache.payload && now < publicStateCache.expiresAt) {
+  if (
+    publicStateCache.payload &&
+    publicStateCache.roundId === roundId &&
+    now < publicStateCache.expiresAt
+  ) {
     return publicStateCache.payload;
   }
 
   const fresh = await loadFreshPublicState();
   publicStateCache = {
+    roundId,
     expiresAt: Date.now() + PUBLIC_STATE_CACHE_TTL_MS,
     payload: fresh,
   };
-    return fresh;
+  return fresh;
 }
 
 const lockedRoundIds = new Set();
@@ -148,22 +154,16 @@ export default {
         );
       }
         
-      if (
-        round &&
-        now >= round.settle_at &&
-        round.status !== "settled" &&
-        round.status !== "settling"
-      ) {
-        await env.DB_BETS.prepare(
-          `UPDATE rounds SET status = 'settling' WHERE round_id = ? AND status IN ('open', 'locked')`
-        )
-          .bind(round.round_id)
-          .run()
-          .catch(() => {});
+      if (round && now >= round.settle_at) {
+        publicStateCache.expiresAt = 0;
+        userMetaCache.clear();
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(triggerBackgroundRoundSettlement(env, ctx));
+        } else {
+          await triggerBackgroundRoundSettlement(env, ctx);
+        }
+      } else if (
 
-        triggerBackgroundRoundSettlement(env, ctx);
-      
-       } else if (
         round &&
         now >= round.lock_at &&
         now < round.settle_at &&
@@ -188,12 +188,12 @@ export default {
         );
       }
 
-      const liteMode = url.searchParams.get("lite") === "1";
+    const liteMode = url.searchParams.get("lite") === "1";
 
-       const publicData = await getCachedPublicState(async () => {
+      const publicData = await getCachedPublicState(round.round_id, async () => {
         const [totals, recentRows] = await Promise.all([
           getRoundPoolTotals(env.DB_BETS, round.round_id),
-           env.DB_BETS.prepare(
+          env.DB_BETS.prepare(
             `SELECT round_number, winning_number, winning_size, winning_color, total_volume, settled_at
              FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 10`
           ).all(),
@@ -797,19 +797,48 @@ async function sweepHouseProfitToColdWallet(env, { trigger = "manual", force = f
   const sweepId = `SWEEP_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
   const now = Date.now();
 
-  const allocatedNonce = await allocateHotWalletNonce(env, rpcUrl, hotAddr);
+  let allocatedNonce = null;
+  let expectedTxHash = null;
+  let finalHash = null;
 
-  const signed = await buildSignedBep20Transfer({
-    rpcUrl,
-    privateKeyHex: env.BEP20_HOT_PRIVATE_KEY,
-    tokenContract: contractAddr,
-    toAddress: coldWallet,
-    amountWei: tokenWei,
-    overrideNonce: allocatedNonce,
-  });
+  try {
+    allocatedNonce = await allocateHotWalletNonce(env, rpcUrl, hotAddr);
 
-  const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
-  const finalHash = sentHash || signed.txHash;
+    const signed = await buildSignedBep20Transfer({
+      rpcUrl,
+      privateKeyHex: env.BEP20_HOT_PRIVATE_KEY,
+      tokenContract: contractAddr,
+      toAddress: coldWallet,
+      amountWei: tokenWei,
+      overrideNonce: allocatedNonce,
+    });
+    expectedTxHash = signed.txHash;
+
+    const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
+    finalHash = sentHash || expectedTxHash;
+  } catch (err) {
+    let recoveredHash = null;
+    if (expectedTxHash) {
+      for (let i = 0; i < 3; i++) {
+        try {
+          const txOnChain = await bscRpc(rpcUrl, "eth_getTransactionByHash", [expectedTxHash]);
+          if (txOnChain && txOnChain.hash) {
+            recoveredHash = expectedTxHash;
+            break;
+          }
+        } catch {}
+        if (i < 2) await sleep(1500);
+      }
+    }
+
+    if (!recoveredHash) {
+      if (allocatedNonce !== null) {
+        await syncHotWalletNonceToChain(env, rpcUrl, hotAddr, allocatedNonce).catch(() => {});
+      }
+      throw err;
+    }
+    finalHash = recoveredHash;
+  }
 
   const sourceType = trigger === "auto_daily" ? "auto_daily" : "manual";
 
@@ -1089,7 +1118,7 @@ async function handleTelegramUpdate(update, env) {
   const resultsChannel = getChannelTarget(env);
   const welcomeText =
     `©️ <b>Carambola Pool</b> · ¡Bienvenid@ ${escapeHtml(firstName)}!\n\n` +
-    `🔐 Cada ronda se resuelve mediante mecanismos de aleatoriedad y criptografía.\n\n` +
+    `🔐 Cada ronda se resuelve mediante mecanismos de aleatoriedad criptográfica con firma HMAC-SHA256.\n\n` +
     `⚡️ La tasa fija es de <b>1.9x</b> porque el <b>0.10x</b> restante está destinado a las comisiones de referidos.\n\n` +
     `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
 
@@ -1429,6 +1458,63 @@ async function allocateHotWalletNonce(env, rpcUrl, fromAddr) {
   return assignedNonce;
 }
 
+async function syncHotWalletNonceToChain(env, rpcUrl, fromAddr, failedNonce = null) {
+  await ensureHotWalletNonceTable(env);
+  const addrLower = String(fromAddr || "").toLowerCase();
+
+  const [latestHex, pendingHex] = await Promise.all([
+    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "latest"]).catch(() => "0x0"),
+    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "pending"]).catch(() => "0x0"),
+  ]);
+
+  const latestNonce = /^0x[0-9a-fA-F]+$/.test(String(latestHex || "")) ? BigInt(latestHex) : 0n;
+  const pendingNonce = /^0x[0-9a-fA-F]+$/.test(String(pendingHex || "")) ? BigInt(pendingHex) : 0n;
+  const chainFloor = pendingNonce > latestNonce ? pendingNonce : latestNonce;
+
+  const row = await env.DB_HISTORY.prepare(
+    `SELECT next_nonce FROM hot_wallet_nonces WHERE address = ?`
+  )
+    .bind(addrLower)
+    .first();
+
+  let storedNext = 0n;
+  if (row?.next_nonce) {
+    try {
+      storedNext = BigInt(String(row.next_nonce));
+    } catch {
+      storedNext = 0n;
+    }
+  }
+
+  // Si el nonce que falló era el último asignado (storedNext === failedNonce + 1n)
+  // y la cadena no avanzó hasta failedNonce + 1n, retrocedemos a chainFloor
+  // (nunca por debajo de chainFloor, y sin pisar si otro proceso ya avanzó más).
+  let targetNext = storedNext;
+  if (failedNonce !== null && failedNonce !== undefined) {
+    const fNonce = BigInt(failedNonce);
+    if (storedNext === fNonce + 1n && chainFloor <= fNonce) {
+      targetNext = chainFloor;
+    } else if (chainFloor > storedNext) {
+      targetNext = chainFloor;
+    }
+  } else if (chainFloor > storedNext) {
+    targetNext = chainFloor;
+  }
+
+  const now = Date.now();
+  await env.DB_HISTORY.prepare(
+    `INSERT INTO hot_wallet_nonces (address, next_nonce, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(address) DO UPDATE SET
+       next_nonce = excluded.next_nonce,
+       updated_at = excluded.updated_at`
+  )
+    .bind(addrLower, targetNext.toString(), now)
+    .run();
+
+  return targetNext;
+}
+
 async function handleAutoWithdraw(request, env) {
   let body;
   try {
@@ -1762,9 +1848,9 @@ async function handleAutoWithdraw(request, env) {
       }
     }
 
-    if (allocatedNonce !== null) {
-      await allocateHotWalletNonce(env, rpcUrl, hotFromAddr).catch(() => {});
-    }
+ if (allocatedNonce !== null) {
+  await syncHotWalletNonceToChain(env, rpcUrl, hotFromAddr, allocatedNonce).catch(() => {});
+}
 
     const refundedAt = Date.now();
     await env.DB_LEDGER.prepare(
@@ -1936,15 +2022,12 @@ async function handleInternalTransfer(request, env) {
       .bind(senderId)
       .first();
 
-    const formatUserLabel = (u, fallbackId) => {
-      const cleanName = sanitizeDisplayName(u?.first_name || "");
-      const hasCustomName = cleanName && cleanName !== "Jugador";
-      const handle = u?.username ? `@${u.username}` : null;
-      if (hasCustomName && handle) return `${cleanName} (${handle}) · ID ${fallbackId}`;
-      if (hasCustomName) return `${cleanName} · ID ${fallbackId}`;
-      if (handle) return `${handle} · ID ${fallbackId}`;
-      return `ID ${fallbackId}`;
-    };
+  const formatUserLabel = (u, fallbackId) => {
+  const cleanName = sanitizeDisplayName(u?.first_name || "");
+  const hasCustomName = cleanName && cleanName !== "Jugador";
+  if (hasCustomName) return `${cleanName} · ID ${fallbackId}`;
+  return `ID ${fallbackId}`;
+};
 
     recipientLabel = formatUserLabel(recipientUser, recipientId);
     senderLabel = formatUserLabel(senderUser, senderId);
@@ -2002,7 +2085,7 @@ async function handleInternalTransfer(request, env) {
     );
   }
 
-  // 4) Acreditar al destinatario; si falla, revertir reserva y saldo del remitente
+    // 4) Acreditar al destinatario; si falla, revertir reserva y saldo del remitente
   try {
     const creditRes = await env.DB_CORE.prepare(
       `UPDATE users
@@ -2016,29 +2099,49 @@ async function handleInternalTransfer(request, env) {
       throw new Error("RECIPIENT_CREDIT_FAILED");
     }
   } catch {
+    let reserveDeleted = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await env.DB_LEDGER.prepare(`DELETE FROM ledger_entries WHERE entry_id = ?`)
+        const delRes = await env.DB_LEDGER.prepare(`DELETE FROM ledger_entries WHERE entry_id = ?`)
           .bind(reserveEntryId)
           .run();
-        break;
+        if ((delRes?.meta?.changes ?? 0) > 0) {
+          reserveDeleted = true;
+          break;
+        }
       } catch {
         if (attempt === 0) await sleep(150);
       }
     }
 
-    await refundUserBalanceWithRetry(
+        const refundedOk = await refundUserBalanceWithRetry(
       env.DB_CORE,
       env.BOT_TOKEN,
       senderId,
       totalDebit,
       transferId
     );
+
+    if (!reserveDeleted || !refundedOk) {
+      await notifyAdmins(env.BOT_TOKEN, {
+        text:
+          `🚨 <b>Revisión manual en transferencia fallida</b> <code>${escapeHtml(transferId)}</code>\n` +
+          `Remitente: <code>${escapeHtml(String(senderId))}</code> · Monto debitado: <b>${totalDebit.toFixed(4)}</b>\n` +
+          `Reserva borrada: <code>${reserveDeleted ? "sí" : "no"}</code> · Reembolso OK: <code>${refundedOk ? "sí" : "no"}</code>`,
+        parse_mode: "HTML",
+      }).catch(() => {});
+    }
+
     return jsonResponse(
-      { ok: false, error: "No se pudo acreditar al destinatario; tu saldo fue devuelto." },
+      {
+        ok: false,
+        error: refundedOk
+          ? "No se pudo acreditar al destinatario; tu saldo fue devuelto."
+          : "No se pudo acreditar al destinatario; el reembolso quedó en revisión administrativa.",
+      },
       500
     );
-  }
+   }
 
   const [senderAfterRow, recipientAfterRow] = await Promise.all([
     env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`).bind(senderId).first(),
@@ -2691,7 +2794,10 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
     .bind(roundId, nextNum, alignedOpen, lockAt, settleAt)
     .run();
 
-  return await getActiveRound(dbBets);
+  return (
+    (await getActiveRound(dbBets)) ||
+    (await dbBets.prepare(`SELECT * FROM rounds WHERE round_id = ?`).bind(roundId).first())
+  );
 }
 
 function pickLeastAmountOption(pool, totalsMap) {
@@ -2947,19 +3053,27 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
     }
   }
 
+    const freshRoundRow = await env.DB_BETS.prepare(
+    `SELECT winning_number, winning_color, winning_size
+     FROM rounds WHERE round_id = ?`
+  )
+    .bind(round.round_id)
+    .first();
+
+  const srcRound = freshRoundRow || round;
   const hasSavedOutcome =
-    Number.isInteger(Number(round.winning_number)) &&
-    (round.winning_color === "red" || round.winning_color === "blue") &&
-    (round.winning_size === "small" || round.winning_size === "big");
+    Number.isInteger(Number(srcRound.winning_number)) &&
+    (srcRound.winning_color === "red" || srcRound.winning_color === "blue") &&
+    (srcRound.winning_size === "small" || srcRound.winning_size === "big");
 
   const winNum = hasSavedOutcome
-    ? Number(round.winning_number)
+    ? Number(srcRound.winning_number)
     : pickCoherentWinningNumber(optionTotals);
   const winColor = hasSavedOutcome
-    ? round.winning_color
+    ? srcRound.winning_color
     : getColorFromNumber(winNum);
   const winSize = hasSavedOutcome
-    ? round.winning_size
+    ? srcRound.winning_size
     : getSizeFromNumber(winNum);
 
   const winByPool = {
@@ -3271,7 +3385,6 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
 
   publicStateCache.expiresAt = 0;
   userMetaCache.clear();
-
     const channelPayload = {
     roundId: round.round_id,
     roundNumber: round.round_number,
@@ -3283,7 +3396,9 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
   };
 
   const publishTask = (async () => {
-    await sleep(CHANNEL_PUBLISH_DELAY_MS);
+    if (CHANNEL_PUBLISH_DELAY_MS > 0) {
+      await sleep(CHANNEL_PUBLISH_DELAY_MS);
+    }
     try {
       const channelMsgId = await publishRoundResultToChannel(env, channelPayload);
       if (channelMsgId) {
@@ -3422,11 +3537,6 @@ function parseHotPrivateKey(env) {
   return privBigInt;
 }
 
-function round2(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return 0;
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
 function round4(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
@@ -3594,6 +3704,14 @@ function renderMiniAppHtml(env) {
       color: #93c5fd;
       font-weight: 700;
     }
+    .tri-icon {
+  display: inline-block;
+  color: #4ade80;
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 1;
+  vertical-align: -2px;
+}
 
     .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
     .channel-link:hover { text-decoration: underline; }
@@ -3622,7 +3740,7 @@ function renderMiniAppHtml(env) {
   <div class="card">
     <div class="row">
       <span id="status-badge" class="badge">● Conectado</span>
-      <span id="balance-view" class="balance-chip">Saldo: --</span>
+      <div id="balance-view">Saldo: 0.00 USDT</div>
     </div>
         <div id="round-gain-banner" class="round-gain-banner">
       <span id="round-gain-main"></span>
@@ -3667,7 +3785,7 @@ function renderMiniAppHtml(env) {
  </div>
 
     <div id="form-deposit">
-      <div class="fixed-method">Depósito mínimo: 1 USDT • Red BEP20</div>
+      <div class="fixed-method">Depósito mínimo: 1 USDT BEP20</div>
         <div class="wallet-box stack-featured-box">
         <span id="deposit-address-text" class="wallet-addr stack-featured-text">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
@@ -3677,16 +3795,15 @@ function renderMiniAppHtml(env) {
     </div>
 
      <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 [USDT BEP20] • Comisión: 1%</div>
+      <div class="fixed-method">Mín. 5 - Máx. 50 | 24h: 150 USDT • Comisión: 1%</div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
-      <p style="font-size:11.5px;color:#94a3b8;margin-top:0;">Comisión del 1% del monto retirado.</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto USDT BEP20 (5 a 50)" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... destino USDT BEP20" />
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
    <div id="form-transfer" style="display:none;">
-    <div class="fixed-method">Mín. 1 - Máx. 50 USDT BEP20 • Comisión del 1% al remitente</div>
+    <div class="fixed-method">Mín. 1 - Máx. 50 USDT • Comisión del 1% al remitente</div>
     <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24h: 150 USDT BEP20</p>
    <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
    <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
@@ -3706,7 +3823,7 @@ function renderMiniAppHtml(env) {
 
   <div id="sec-refs" class="card" style="display:none;">
     <h2>Referidos (2 niveles)</h2>
-    <p id="ref-earnings-view">Ganancias totales por referidos: 0.00</p>
+    <p id="ref-earnings-view" style="color:#93c5fd;font-weight:700;">Ganancias totales por referidos: 0.00</p>
      <div class="wallet-box stack-featured-box">
       <span id="ref-link-text" class="wallet-addr stack-featured-text">https://t.me/${botUsername}?start=ref_0</span>
       <button id="btn-copy-ref" type="button" class="btn-copy">Copiar</button>
@@ -3719,7 +3836,7 @@ function renderMiniAppHtml(env) {
         <div>Ganado: <strong id="ref-l1-earnings">0.00</strong></div>
       </div>
       <div class="info-box" style="margin:0;">
-        <div style="font-weight:700;color:#86efac;margin-bottom:4px;">Nivel 2 (1.0%)</div>
+        <div style="font-weight:700;color:#93c5fd;margin-bottom:4px;">Nivel 2 (1.0%)</div>
         <div>Referidos: <strong id="ref-l2-count">0</strong></div>
         <div>Ganado: <strong id="ref-l2-earnings">0.00</strong></div>
       </div>
@@ -3740,10 +3857,10 @@ function renderMiniAppHtml(env) {
       <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">🌐 Ir al canal</a>
     </div>
     <div id="recent-list">Cargando...</div>
-    <div class="info-box" style="margin-top:12px;">
+        <div class="info-box" style="margin-top:12px;">
       <strong>Retornos netos de referencia:</strong><br/>
-      • <b>Color (🔴 Rojo / 🔵 Azul):</b> 190% (1.90x)<br/>
-      • <b>Tamaño (🔽 Pequeño / 🔼 Grande):</b> 190% (1.90x)
+      • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
+      • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
     </div>
   </div>
 
@@ -3944,9 +4061,9 @@ function renderMiniAppHtml(env) {
         { val: "blue", label: '<span style="display:inline-block;width:13px;height:13px;border-radius:50%;background:#3b82f6;vertical-align:-2px;"></span> Azul (1•3•5•7•9)', fixedPct: "190%" }
       ],
       size: [
-        { val: "small", label: '<span style="color:#4ade80;font-weight:700;">▼</span> Pequeño (0–4)', fixedPct: "190%" },
-        { val: "big", label: '<span style="color:#4ade80;font-weight:700;">▲</span> Grande (5–9)', fixedPct: "190%" }
-      ]
+      { val: "small", label: '<span class="tri-icon">▼</span> Pequeño (0–4)', fixedPct: "190%" },
+      { val: "big", label: '<span class="tri-icon">▲</span> Grande (5–9)', fixedPct: "190%" }
+     ]
     };
 
     function sizeFromWinNum(winNum, winningSize) {
@@ -3958,8 +4075,8 @@ function renderMiniAppHtml(env) {
 
     function formatSizeEs(s) {
     return s === "big"
-    ? '<span style="color:#4ade80;font-weight:700;">▲</span> Grande'
-    : '<span style="color:#4ade80;font-weight:700;">▼</span> Pequeño';
+    ? '<span class="tri-icon">▲</span> Grande'
+    : '<span class="tri-icon">▼</span> Pequeño';
    }
 
     function colorFromWinNum(winNum, winningColor) {
@@ -4112,6 +4229,7 @@ let settlePollAttempts = 0;
 let burstTriggeredForRoundId = null;
 let hasActiveRoundBets = false;
 let lastFullWalletRefreshAt = 0;
+let lastZeroRefreshAt = 0;
 
 function stopSettleBurst() {
   if (settlePollTimer) {
@@ -4223,9 +4341,11 @@ async function refreshState(lite = true, silent = false) {
         }
       }
 
-     if (data.user) {
-      document.getElementById("balance-view").textContent =
-        "Saldo: " + fmtNum(data.user.balance);
+ if (data.user) {
+  const balEl = document.getElementById("balance-view");
+  if (balEl) {
+    balEl.textContent = "Saldo: " + fmtNum(data.user.balance) + " USDT";
+  }
 
        if (data.user.referrals) {
         const r = data.user.referrals;
@@ -4463,7 +4583,9 @@ function updateClock() {
     secsLeft = 0;
     isLocked = true;
     startSettleBurst(roundData.round_id);
-    if (!isRefreshing && !refreshInFlight) {
+    const nowMs = Date.now();
+    if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 750) {
+      lastZeroRefreshAt = nowMs;
       refreshState(true, true);
     }
   }
@@ -4504,7 +4626,7 @@ function updateClock() {
         big: "Grande",
       };
       const selEs = selMap[data.selection] || data.selection;
-      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance);
+      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
       setBetFeedback(
         "Apuesta registrada: " + poolEs + " → " + selEs + " (" + fmtNum(data.amount) + ")",
         "#86efac",
@@ -4530,7 +4652,7 @@ function updateClock() {
         setWalletFeedback(data.error || "Error al verificar depósito", "#fca5a5", 5500);
         return;
       }
-      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance);
+      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
       setWalletFeedback(
         "Acreditado +" + fmtNum(data.amount) + " USDT BEP20 (TX: " + data.tx_hash + ")",
         "#86efac",
@@ -4558,7 +4680,7 @@ function updateClock() {
         setWalletFeedback(data.error || "Error al retirar", "#fca5a5", 5500);
         return;
       }
-      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance);
+      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
       setWalletFeedback(
         "Retiro enviado -" + fmtNum(data.amount) + " USDT BEP20 (TX: " + data.tx_hash + ")",
         "#86efac",
@@ -4587,16 +4709,16 @@ function updateClock() {
         setWalletFeedback(data.error || "Error al transferir", "#fca5a5", 5000);
         return;
       }
-      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance);
-        const quien = data.recipient_username
-        ? (data.recipient_name ? data.recipient_name + " (" + data.recipient_username + ")" : data.recipient_username)
-        : (data.recipient_name || "Usuario");
-      setWalletFeedback(
-        "Has transferido " + fmtNum(data.amount) + " a " + quien +
-        " [ID " + data.recipient_id + "] • Comisión 1%: -" + fmtNum(data.fee_amount || 0),
-        "#86efac",
-        4500
-      );
+      document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
+        const quien = data.recipient_name
+  ? data.recipient_name + " [ID " + data.recipient_id + "]"
+  : "ID " + data.recipient_id;
+setWalletFeedback(
+  "Has transferido " + fmtNum(data.amount) + " de saldo interno a " + quien +
+  " • Comisión 1%: -" + fmtNum(data.fee_amount || 0),
+  "#86efac",
+  4500
+);
 
       document.getElementById("trf-recipient").value = "";
       document.getElementById("trf-amount").value = "";
