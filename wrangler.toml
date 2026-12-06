@@ -8,12 +8,13 @@ preview_urls = false
 crons = ["* * * * *", "0 20 * * *"]
 
 [vars]
-ADMIN_TELEGRAM_IDS = "6985217869,7673614651"
-BOT_USERNAME = "CarambolaPool_bot"
-COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3"
+ADMIN_TELEGRAM_IDS = "123456789,987654321"
+BOT_USERNAME = "TuBot_bot"
+CHAT_URL = "https://t.me/TuChatOficial"
+COLD_WALLET_ADDRESS = "0x0000000000000000000000000000000000000000"
 DAILY_SWEEP_CRON = "0 20 * * *"
-MINIAPP_URL = "https://carambola-pool.naransal05.workers.dev/app"
-RESULTS_CHANNEL = "@CarambolaPool_Oficial"
+MINIAPP_URL = "https://tu-worker.tu-subdominio.workers.dev/app"
+RESULTS_CHANNEL = "@TuCanalOficial"
 
 [observability]
 enabled = true
@@ -33,19 +34,19 @@ persist = true
 [[d1_databases]]
 binding = "DB_CORE"
 database_name = "carambola-core"
-database_id = "9de86d6b-9495-40a7-9df1-e4c1f0c0ead9"
+database_id = "00000000-0000-0000-0000-000000000001"
 
 [[d1_databases]]
 binding = "DB_BETS"
 database_name = "carambola-bets"
-database_id = "094206b5-7a18-48d9-95f0-3c904ee98b1e"
+database_id = "00000000-0000-0000-0000-000000000002"
 
 [[d1_databases]]
 binding = "DB_LEDGER"
 database_name = "carambola-ledger"
-database_id = "f7ed94c9-4ff6-4735-8f4c-de806175ea39"
+database_id = "00000000-0000-0000-0000-000000000003"
 
 [[d1_databases]]
 binding = "DB_HISTORY"
 database_name = "carambola-history"
-database_id = "539cb3b8-c719-45bc-a9db-1d4dc92bb34a"
+database_id = "00000000-0000-0000-0000-000000000004"
