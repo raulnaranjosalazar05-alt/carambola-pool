@@ -8,6 +8,7 @@ preview_urls = false
 crons = ["* * * * *", "0 20 * * *"]
 
 [vars]
+ADMIN_TELEGRAM_IDS = "6985217869,7673614651"
 BOT_USERNAME = "CarambolaPool_bot"
 COLD_WALLET_ADDRESS = "0xcFcbcD6F2101B065397781FAb4AfCe7A3e46CEB3"
 DAILY_SWEEP_CRON = "0 20 * * *"
