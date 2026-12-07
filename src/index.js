@@ -3881,7 +3881,7 @@ const rawChat =
 }
 
 .epic-addr-text {
-  font-size: 16px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #e0f2fe;
