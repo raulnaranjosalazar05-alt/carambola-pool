@@ -3870,7 +3870,7 @@ const rawChat =
 }
   
 .ref-link-text {
-  font-size: 10px;
+  font-size: 8px;
   font-weight: 700;
   color: skyblue;
   letter-spacing: 0.02em;
@@ -3881,7 +3881,7 @@ const rawChat =
 }
 
 .epic-addr-text {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #e0f2fe;
@@ -4040,7 +4040,7 @@ const rawChat =
   </div>
 
  <div id="sec-play" class="card">
-    <h2 style="color:#93c5fd;font-weight:700;">MERCADOS DISPONIBLES</h2>
+    <h2 style="color:#93c5fd;font-weight:700;">MERCADOS DISPONIBLES:</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
       <button type="button" class="tab" data-pool="size">Tamaño</button>
@@ -4144,7 +4144,7 @@ const rawChat =
 <div id="sec-results" class="card" style="display:none;">
   <div style="margin-bottom:10px;">
     <div class="row">
-      <h2 style="margin:0;">Últimos resultados y comunidad</h2>
+      <h2 style="margin:0;">INFORMACIONES OFICIALES Y COMUNIDAD:</h2>
       <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
         <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
         <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
