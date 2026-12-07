@@ -3870,7 +3870,7 @@ const rawChat =
 }
   
 .ref-link-text {
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 700;
   color: skyblue;
   letter-spacing: 0.02em;
@@ -3881,7 +3881,7 @@ const rawChat =
 }
 
 .epic-addr-text {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #e0f2fe;
@@ -3889,24 +3889,21 @@ const rawChat =
 }
 
 .bet-input-box {
-  background: #0e1626;
-  border: 1px solid #263859;
-  border-radius: 12px;
-  padding: 9px 11px;
-  margin-bottom: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 10px 0;
 }
 
-.bet-input-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: #cbd5e1;
-  margin-bottom: 6px;
-}
-
-.bet-input-box input {
-  margin-bottom: 0;
-  background: #0b101b;
+.bet-input-box input,
+#bet-amount {
+  width: 100%;
+  box-sizing: border-box;
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: #f8fafc;
 }
 
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -4043,7 +4040,7 @@ const rawChat =
   </div>
 
  <div id="sec-play" class="card">
-    <h2 style="color: skyblue;">MERCADOS</h2>
+    <h2 style="color:#93c5fd;font-weight:700;">MERCADOS DISPONIBLES</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
       <button type="button" class="tab" data-pool="size">Tamaño</button>
@@ -4147,12 +4144,11 @@ const rawChat =
     <div id="sec-results" class="card" style="display:none;">
     <div style="margin-bottom:10px;">
       <div class="row">
-        <h2 style="margin:0;">Últimos resultados</h2>
-        <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">🌐 Ir al canal</a>
-      </div>
-      <div style="text-align:right;margin-top:4px;">
-        <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">💬 Ir al chat</a>
-      </div>
+        <h2 style="margin:0;">Últimos resultados y comunidad</h2>
+        <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
+  <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
+  <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
+  </div>
     </div>
     <div id="recent-list">Cargando...</div>
 
