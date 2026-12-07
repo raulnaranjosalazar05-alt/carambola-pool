@@ -4141,30 +4141,32 @@ const rawChat =
     <div id="ref-feedback" class="status-msg"></div>
   </div>
 
-    <div id="sec-results" class="card" style="display:none;">
-    <div style="margin-bottom:10px;">
-      <div class="row">
-        <h2 style="margin:0;">Últimos resultados y comunidad</h2>
-        <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
-  <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
-  <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
-  </div>
-    </div>
-    <div id="recent-list">Cargando...</div>
-
-        <div class="info-box" style="margin-top:12px;">
-      <strong>Retorno por acierto:</strong><br/>
-      • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
-      • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
+<div id="sec-results" class="card" style="display:none;">
+  <div style="margin-bottom:10px;">
+    <div class="row">
+      <h2 style="margin:0;">Últimos resultados y comunidad</h2>
+      <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
+        <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
+        <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
+      </div>
     </div>
   </div>
 
-    <nav class="bottom-nav">
-    <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Casa</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
-    <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
-  </nav>
+  <div id="recent-list">Cargando...</div>
+
+  <div class="info-box" style="margin-top:12px;">
+    <strong>Retorno por acierto:</strong><br/>
+    • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
+    • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
+  </div>
+</div>
+
+<nav class="bottom-nav">
+  <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Casa</span></button>
+  <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
+  <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
+  <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
+</nav>
 
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
