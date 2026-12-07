@@ -138,7 +138,8 @@ export default {
       });
     }
 
-            if (request.method === "GET" && url.pathname === "/api/state") {
+           if (request.method === "GET" && url.pathname === "/api/state") {
+      try {
         const now = Date.now();
         let round = await getActiveRound(env.DB_BETS);
         if (!round) {
@@ -390,7 +391,6 @@ export default {
                   total_earnings: totalRefEarnings,
                 },
                 last_round_summary: formattedLastRoundSummary,
-
                 withdrawn_24h: typeof used24h === "number" ? round4(used24h) : undefined,
                 remaining_24h:
                   typeof used24h === "number"
@@ -401,7 +401,6 @@ export default {
                   typeof usedTrf24h === "number"
                     ? round4(Math.max(0, DAILY_TRANSFER_LIMIT_24H - usedTrf24h))
                     : undefined,
-
                 round_bets: myBetsRes.results || [],
                 deposits,
                 withdrawals,
@@ -429,7 +428,13 @@ export default {
           recent: formattedRecent,
           user: userState,
         });
+      } catch (err) {
+        return jsonResponse(
+          { ok: false, error: err && err.message ? err.message : "Error cargando /api/state" },
+          500
+        );
       }
+    }
 
     if (request.method === "POST" && url.pathname === "/api/bet") {
       return await handlePlaceBet(request, env, ctx);
@@ -4624,8 +4629,20 @@ async function refreshState(lite = true, silent = false) {
       const endpoint = lite ? "/api/state?lite=1" : "/api/state";
       const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
       const tAfter = Date.now();
-      const data = await res.json();
-      if (!data.ok) return;
+      const rawText = await res.text();
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        const el = document.getElementById("round-info");
+        if (el) el.textContent = "Error (" + res.status + "): " + rawText.slice(0, 90);
+        return;
+      }
+      if (!data.ok) {
+        const el = document.getElementById("round-info");
+        if (el) el.textContent = "Aviso: " + (data.error || "Estado no disponible");
+        return;
+      }
 
       const rttMs = Math.max(0, tAfter - tBefore);
       const midClientTime = Math.round((tBefore + tAfter) / 2);
@@ -4634,7 +4651,6 @@ async function refreshState(lite = true, silent = false) {
         serverOffset = rawOffset;
         hasServerOffsetSample = true;
       } else if (rttMs < 1200) {
-        // Si la respuesta llegó rápido, acercamos el offset con firmeza para evitar retrasos de segundos
         serverOffset = Math.round(serverOffset * 0.25 + rawOffset * 0.75);
       } else {
         serverOffset = Math.round(serverOffset * 0.7 + rawOffset * 0.3);
@@ -4690,27 +4706,27 @@ async function refreshState(lite = true, silent = false) {
         }
       }
 
- if (data.user) {
-  const balEl = document.getElementById("balance-view");
-  if (balEl) {
-    balEl.textContent = "Saldo: " + fmtNum(data.user.balance) + " USDT";
-  }
+      if (data.user) {
+        const balEl = document.getElementById("balance-view");
+        if (balEl) {
+          balEl.textContent = "Saldo: " + fmtNum(data.user.balance) + " USDT";
+        }
 
-       if (data.user.referrals) {
-        const r = data.user.referrals;
-        const l1Num = Number(r.l1_earnings || 0);
-        const l2Num = Number(r.l2_earnings || 0);
-        const totNum = Number(r.total_earnings ?? (l1Num + l2Num));
-        document.getElementById("ref-earnings-view").textContent =
-          "Ganancias totales por referidos: " + fmtNum(totNum);
-        document.getElementById("ref-l1-count").textContent = String(r.l1_count ?? 0);
-        document.getElementById("ref-l2-count").textContent = String(r.l2_count ?? 0);
-        document.getElementById("ref-l1-earnings").textContent = fmtNum(l1Num);
-        document.getElementById("ref-l2-earnings").textContent = fmtNum(l2Num);
-      } else if (typeof data.user.referral_earnings === "number") {
-        document.getElementById("ref-earnings-view").textContent =
-          "Ganancias totales por referidos: " + fmtNum(data.user.referral_earnings);
-      }
+        if (data.user.referrals) {
+          const r = data.user.referrals;
+          const l1Num = Number(r.l1_earnings || 0);
+          const l2Num = Number(r.l2_earnings || 0);
+          const totNum = Number(r.total_earnings ?? (l1Num + l2Num));
+          document.getElementById("ref-earnings-view").textContent =
+            "Ganancias totales por referidos: " + fmtNum(totNum);
+          document.getElementById("ref-l1-count").textContent = String(r.l1_count ?? 0);
+          document.getElementById("ref-l2-count").textContent = String(r.l2_count ?? 0);
+          document.getElementById("ref-l1-earnings").textContent = fmtNum(l1Num);
+          document.getElementById("ref-l2-earnings").textContent = fmtNum(l2Num);
+        } else if (typeof data.user.referral_earnings === "number") {
+          document.getElementById("ref-earnings-view").textContent =
+            "Ganancias totales por referidos: " + fmtNum(data.user.referral_earnings);
+        }
 
         const lrs = data.user.last_round_summary;
         if (lrs && Number(lrs.net_added) > 0) {
@@ -4736,6 +4752,7 @@ async function refreshState(lite = true, silent = false) {
           activeBannerSummary = null;
         }
         renderTopGainBanner();
+
         const prevBox = document.getElementById("prev-round-history");
         if (prevBox) {
           const prevBets = Array.isArray(lrs?.prev_bets) ? lrs.prev_bets : [];
@@ -4763,35 +4780,34 @@ async function refreshState(lite = true, silent = false) {
               .filter(function (k) { return grouped[k].count > 0; })
               .map(function (k) {
                 const g = grouped[k];
-                  return g.won
-               ? '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ') <span style="color:#4ade80;font-weight:700;">✓</span> +' + fmtNum(g.pay) + "</span>"
-               : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") ❌</span>";
-  
+                return g.won
+                  ? '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ') <span style="color:#4ade80;font-weight:700;">✓</span> +' + fmtNum(g.pay) + "</span>"
+                  : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") ❌</span>";
               });
             prevBox.innerHTML =
-           '<div style="margin-bottom:4px;color:#cbd5e1;"><strong>Ronda anterior (' + formatOutcomeEs(lrs) + ")</strong></div>" +
-           '<div id="prev-round-history-chips">' + chips.join("") + "</div>";
+              '<div style="margin-bottom:4px;color:#cbd5e1;"><strong>Ronda anterior (' + formatOutcomeEs(lrs) + ")</strong></div>" +
+              '<div id="prev-round-history-chips">' + chips.join("") + "</div>";
             prevBox.style.display = "block";
           }
         }
-        
-      if (typeof data.user.remaining_24h === "number") {
-        const limEl = document.getElementById("limit-24h-info");
-        if (limEl) {
-          limEl.textContent =
-            "Disponible en 24 horas: " + fmtNum(data.user.remaining_24h) + " USDT BEP20";
-        }
-      }
-       if (typeof data.user.remaining_transfer_24h === "number") {
-        const trfLimEl = document.getElementById("trf-limit-24h-info");
-        if (trfLimEl) {
-          trfLimEl.textContent =
-            "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
-        }
-      }
 
-      const betsBox = document.getElementById("my-bets");
-      hasActiveRoundBets = Array.isArray(data.user.round_bets) && data.user.round_bets.length > 0;
+        if (typeof data.user.remaining_24h === "number") {
+          const limEl = document.getElementById("limit-24h-info");
+          if (limEl) {
+            limEl.textContent =
+              "Disponible en 24 horas: " + fmtNum(data.user.remaining_24h) + " USDT BEP20";
+          }
+        }
+        if (typeof data.user.remaining_transfer_24h === "number") {
+          const trfLimEl = document.getElementById("trf-limit-24h-info");
+          if (trfLimEl) {
+            trfLimEl.textContent =
+              "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
+          }
+        }
+
+        const betsBox = document.getElementById("my-bets");
+        hasActiveRoundBets = Array.isArray(data.user.round_bets) && data.user.round_bets.length > 0;
         if (!data.user.round_bets || data.user.round_bets.length === 0) {
           betsBox.textContent = "Ninguna aún";
         } else {
@@ -4810,7 +4826,7 @@ async function refreshState(lite = true, silent = false) {
           const items = labels
             .filter(function ([k]) { return sums[k] > 0; })
             .map(function ([k, name]) {
-             return '<span class="pill pill-compact">' + name + ": " + fmtNum(sums[k]) + " ❓️</span>";
+              return '<span class="pill pill-compact">' + name + ": " + fmtNum(sums[k]) + " ❓️</span>";
             });
           betsBox.innerHTML = items.length ? items.join("") : "Ninguna aún";
         }
@@ -4821,76 +4837,80 @@ async function refreshState(lite = true, silent = false) {
           const deps = data.user.deposits || [];
           const wdrs = data.user.withdrawals || [];
 
- if (depBox) {
-  if (deps.length === 0) {
-    depBox.textContent = "Sin depósitos recientes.";
-  } else {
-  depBox.innerHTML = deps.map(function (d) {
-  const fullTx = d.tx_reference ? String(d.tx_reference) : "";
-  const statusHtml = renderStatusIcon(d.status);
-  return (
-    '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-    "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
-    (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
-    '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
-    "</div>"
-  );
-}).join("");
-  }
-}
+          if (depBox) {
+            if (deps.length === 0) {
+              depBox.textContent = "Sin depósitos recientes.";
+            } else {
+              depBox.innerHTML = deps.map(function (d) {
+                const fullTx = d.tx_reference ? String(d.tx_reference) : "";
+                const statusHtml = renderStatusIcon(d.status);
+                return (
+                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                  "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
+                  (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+                  '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
+                  "</div>"
+                );
+              }).join("");
+            }
+          }
 
-if (wdrBox) {
-  if (wdrs.length === 0) {
-    wdrBox.textContent = "Sin retiros recientes.";
-  } else {
-    wdrBox.innerHTML = wdrs.map(function (w) {
-  const fullDest = w.destination ? String(w.destination) : "";
-  const fullTx = w.tx_hash ? String(w.tx_hash) : "";
-  const statusHtml = renderStatusIcon(w.status);
-  return (
-    '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-    "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
-    (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
-    (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
-    '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
-    "</div>"
-  );
-}).join("");
-  }
-}
+          if (wdrBox) {
+            if (wdrs.length === 0) {
+              wdrBox.textContent = "Sin retiros recientes.";
+            } else {
+              wdrBox.innerHTML = wdrs.map(function (w) {
+                const fullDest = w.destination ? String(w.destination) : "";
+                const fullTx = w.tx_hash ? String(w.tx_hash) : "";
+                const statusHtml = renderStatusIcon(w.status);
+                return (
+                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                  "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
+                  (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
+                  (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+                  '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
+                  "</div>"
+                );
+              }).join("");
+            }
+          }
 
-const trfBox = document.getElementById("transfers-list");
-const trfs = data.user.transfers || [];
-if (trfBox) {
-  if (trfs.length === 0) {
-    trfBox.textContent = "Sin transferencias recientes.";
-  } else {
-    trfBox.innerHTML = trfs.map(function (t) {
-      const amtNum = Number(t.amount || 0);
-      const isIn = t.type === "transfer_in" || amtNum > 0;
-      const sign = isIn ? "+" : "-";
-      const absVal = fmtNum(Math.abs(amtNum));
-      const effectiveStatus = t.status || (t.error ? "failed" : "sent");
-      const statusHtml = renderStatusIcon(effectiveStatus);
+          const trfBox = document.getElementById("transfers-list");
+          const trfs = data.user.transfers || [];
+          if (trfBox) {
+            if (trfs.length === 0) {
+              trfBox.textContent = "Sin transferencias recientes.";
+            } else {
+              trfBox.innerHTML = trfs.map(function (t) {
+                const amtNum = Number(t.amount || 0);
+                const isIn = t.type === "transfer_in" || amtNum > 0;
+                const sign = isIn ? "+" : "-";
+                const absVal = fmtNum(Math.abs(amtNum));
+                const effectiveStatus = t.status || (t.error ? "failed" : "sent");
+                const statusHtml = renderStatusIcon(effectiveStatus);
 
-      return (
-        '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-        "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
-        (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
-        '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
-        "</div>"
-      );
-    }).join("");
-  }
-}
-}
-}
+                return (
+                  '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                  "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
+                  (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+                  '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
+                  "</div>"
+                );
+              }).join("");
+            }
+          }
+        }
+      }
 
       updateClock();
-       if (!lite && data.user) {
+      if (!lite && data.user) {
         lastFullWalletRefreshAt = Date.now();
       }
     } catch (e) {
+      const el = document.getElementById("round-info");
+      if (el && !roundData) {
+        el.textContent = "Error cargando ronda: " + (e && e.message ? e.message : e);
+      }
       if (!silent) console.error("Error refrescando estado:", e);
     } finally {
       isRefreshing = false;
