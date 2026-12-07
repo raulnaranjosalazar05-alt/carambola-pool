@@ -3870,7 +3870,7 @@ const rawChat =
 }
   
 .ref-link-text {
-  font-size: 8px;
+  font-size: 6px;
   font-weight: 700;
   color: skyblue;
   letter-spacing: 0.02em;
@@ -3881,7 +3881,7 @@ const rawChat =
 }
 
 .epic-addr-text {
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #e0f2fe;
@@ -3899,8 +3899,8 @@ const rawChat =
 #bet-amount {
   width: 100%;
   box-sizing: border-box;
-  background: #0f172a;
-  border: 1px solid #334155;
+  background: #0b101b;
+  border: 1px solid #2b3f66;
   border-radius: 10px;
   padding: 12px 14px;
   color: #f8fafc;
