@@ -3844,13 +3844,14 @@ function renderMiniAppHtml(env) {
   word-break: break-all;
   user-select: all;
 }
-    #deposit-address-text {
-      font-size: 11px;
-      line-height: 1.3;
-      word-break: break-all;
-      white-space: normal;
-      user-select: all;
-    }
+.epic-addr-text {
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #e0f2fe;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
     .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 2px; }
     .btn-sec { width: 100%; padding: 11px; border: none; border-radius: 11px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -3935,14 +3936,15 @@ function renderMiniAppHtml(env) {
       color: #93c5fd;
       font-weight: 700;
     }
-    .tri-icon {
-  display: inline-block;
+  .tri-icon {
+  display: inline;
   color: #4ade80;
   font-weight: 800;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
-  margin-right: 2px;
-  vertical-align: -0.5px;
+  margin-right: 0;
+  letter-spacing: -2px;
+  vertical-align: 0;
 }
 
   .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
@@ -4020,7 +4022,7 @@ function renderMiniAppHtml(env) {
     <div id="form-deposit">
       <div class="fixed-method">Depósito mínimo: 1 USDT BEP20 (BSC)</div>
         <div class="wallet-box stack-featured-box">
-        <span id="deposit-address-text" class="wallet-addr stack-featured-text">${depAddr}</span>
+        <span id="deposit-address-text" class="wallet-addr epic-addr-text">${depAddr}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
       <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
@@ -4091,7 +4093,7 @@ function renderMiniAppHtml(env) {
     </div>
     <div id="recent-list">Cargando...</div>
         <div class="info-box" style="margin-top:12px;">
-      <strong>Retornos por acierto:</strong><br/>
+      <strong>Retorno por acierto:</strong><br/>
       • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
       • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
     </div>
@@ -4269,7 +4271,7 @@ function renderMiniAppHtml(env) {
 
   gainMain.innerHTML =
     "🎉 Ronda #" + lrs.round_number +
-    " · Ganancias: <strong>+" + fmtNum(totalVal) + "</strong>" +
+    " <strong>+" + fmtNum(totalVal) + "</strong>" +
     (parts.length ? " (" + parts.join(" · ") + ")" : "");
   gainBanner.style.display = "block";
 }
@@ -4331,11 +4333,11 @@ function renderMiniAppHtml(env) {
       return n <= 4 ? "small" : "big";
     }
 
-    function formatSizeEs(s) {
+  function formatSizeEs(s) {
     return s === "big"
     ? '<span class="tri-icon">▲</span> Grande'
     : '<span class="tri-icon">▼</span> Pequeño';
-   }
+  }
 
     function colorFromWinNum(winNum, winningColor) {
       if (winningColor === "red" || winningColor === "blue") return winningColor;
@@ -4738,7 +4740,7 @@ async function refreshState(lite = true, silent = false) {
   const statusHtml = renderStatusIcon(d.status);
   return (
     '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-    "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> · " +
+    "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong>" +
     statusHtml +
     (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
     '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
@@ -4758,7 +4760,7 @@ if (wdrBox) {
   const statusHtml = renderStatusIcon(w.status);
   return (
     '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-    "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> · " +
+    "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong>" +
     statusHtml +
     (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
     (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
@@ -4785,7 +4787,7 @@ if (trfBox) {
 
       return (
         '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-        "<strong>" + sign + absVal + " USDT BEP20</strong> · " +
+        "<strong>" + sign + absVal + " USDT BEP20</strong>" +
         statusHtml +
         (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
         '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
