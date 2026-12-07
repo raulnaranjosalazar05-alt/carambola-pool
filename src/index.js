@@ -1078,9 +1078,6 @@ async function handleTelegramUpdate(update, env) {
   let refL2 = null;
 
   if (refL1) {
-    const queryIds = existingUser
-      ? [telegramId, refL1]
-      : [telegramId, refL1];
     const rows = await env.DB_CORE.prepare(
       `SELECT telegram_id, referrer_l1, referrer_l2 FROM users WHERE telegram_id IN (?, ?)`
     )
@@ -3854,6 +3851,16 @@ const rawChat =
     input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #2b3b5c; background: #0b101b; color: #fff; font-size: 14px; margin-bottom: 8px; }
     input:focus { outline: none; border-color: #3b82f6; }
     .fixed-method { padding: 9px 11px; border-radius: 10px; border: 1px solid #263859; background: #0e1626; color: #86efac; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+    .min-bet-hint {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid #263859;
+  background: #0e1626;
+  color: #93c5fd;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
     .wallet-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid #2b3e63; background: #0b101b; margin-bottom: 8px; }
     .wallet-addr { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; color: #a7f3d0; word-break: break-all; user-select: all; }
     .stack-featured-box { padding: 13px 12px; gap: 10px; border-radius: 12px; }
@@ -3870,14 +3877,11 @@ const rawChat =
 }
   
 .ref-link-text {
-  font-size: 12px;
-  font-weight: 700;
-  color: skyblue;
-  letter-spacing: 0.02em;
-  word-break: break-all;
-  flex: 1;
-  min-width: 0;
-  text-shadow: 0 0 10px rgba(135, 206, 235, 0.25);
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #e0f2fe;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
 }
 
 .epic-addr-text {
@@ -4050,6 +4054,7 @@ const rawChat =
     </div>
 
     <div id="options-container" class="grid-opts"></div>
+    <div id="min-bet-hint" class="min-bet-hint">Apuesta mínima: 0.10 USDT BEP20</div>
 
     <div class="bet-input-box">
   <label for="bet-amount" class="bet-input-label">Monto de apuesta (mín. 0.10)</label>
@@ -4122,10 +4127,7 @@ const rawChat =
    <span id="ref-link-text" class="ref-link-text">...</span>
   <button id="copy-ref-btn" type="button" class="btn-secondary">Copiar</button>
  </div>
-    <div class="row" style="margin-top:8px;">
-      <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">💬 Ir al chat</a>
-    </div>
-
+    
     <div class="grid-opts" style="margin-top:8px;">
       <div class="info-box" style="margin:0;">
         <div style="font-weight:700;color:#93c5fd;margin-bottom:4px;">Nivel 1 (1.5%)</div>
@@ -4148,12 +4150,16 @@ const rawChat =
     <div id="ref-feedback" class="status-msg"></div>
   </div>
 
-  <div id="sec-results" class="card" style="display:none;">
-    <div class="row" style="margin-bottom:10px;">
+    <div id="sec-results" class="card" style="display:none;">
+    <div class="row" style="margin-bottom:4px;">
       <h2 style="margin:0;">Últimos resultados</h2>
       <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">🌐 Ir al canal</a>
     </div>
+    <div class="row" style="justify-content:flex-end;margin-bottom:10px;">
+      <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer">💬 Ir al grupo</a>
+    </div>
     <div id="recent-list">Cargando...</div>
+
         <div class="info-box" style="margin-top:12px;">
       <strong>Retorno por acierto:</strong><br/>
       • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
@@ -4200,19 +4206,22 @@ const rawChat =
         channelLinkEl.style.display = "none";
       }
     }
-        const RAW_CHAT = ${JSON.stringify(rawChat)};
+    const RAW_CHAT = ${JSON.stringify(rawChat)};
     const chatLinkEl = document.getElementById("chat-link");
     if (chatLinkEl) {
       let cleanChat = String(RAW_CHAT || "").trim();
-      if (cleanChat.indexOf("@") === 0) cleanChat = cleanChat.slice(1);
       if (cleanChat.indexOf("https://t.me/") === 0) cleanChat = cleanChat.slice(13);
       if (cleanChat.indexOf("http://t.me/") === 0) cleanChat = cleanChat.slice(12);
+      if (cleanChat.indexOf("@") === 0) cleanChat = cleanChat.slice(1);
       if (cleanChat && isNaN(Number(cleanChat))) {
         chatLinkEl.href = "https://t.me/" + cleanChat;
         chatLinkEl.textContent = "💬 @" + cleanChat;
-        chatLinkEl.style.display = "";
+      } else if (/^https?:\/\//i.test(String(RAW_CHAT || "").trim())) {
+        chatLinkEl.href = String(RAW_CHAT).trim();
+        chatLinkEl.textContent = "💬 Ir al grupo";
       } else {
-        chatLinkEl.style.display = "none";
+        chatLinkEl.href = "#";
+        chatLinkEl.textContent = "💬 Ir al grupo";
       }
     }
 
@@ -4444,8 +4453,10 @@ const rawChat =
         btn.innerHTML =
           "<div>" + opt.label + "</div>" +
           '<div style="font-size:11px;opacity:0.85;margin-top:3px;">' + opt.fixedPct + "</div>";
-        btn.onclick = function () {
+       btn.onclick = function () {
           currentSelection = opt.val;
+          const minBetHint = document.getElementById("min-bet-hint");
+          if (minBetHint) minBetHint.style.display = "none";
           renderOptions();
           setBetFeedback("", "#cbd5e1", 0);
         };
@@ -4485,14 +4496,18 @@ const rawChat =
       setWalletSubtab("wtab-trf", "form-transfer");
     };
 
-    document.querySelectorAll(".amt-btn").forEach(function (b) {
+     document.querySelectorAll(".amt-btn").forEach(function (b) {
       b.onclick = function () {
         document.getElementById("bet-amount").value = b.dataset.amt;
+        const minBetHint = document.getElementById("min-bet-hint");
+        if (minBetHint) minBetHint.style.display = "none";
         setBetFeedback("", "#cbd5e1", 0);
       };
     });
 
     document.getElementById("bet-amount").addEventListener("input", function () {
+      const minBetHint = document.getElementById("min-bet-hint");
+      if (minBetHint) minBetHint.style.display = "none";
       setBetFeedback("", "#cbd5e1", 0);
     });
 
