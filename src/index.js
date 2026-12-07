@@ -110,7 +110,6 @@ function formatDisplayRoundNumber(rawRoundNumber) {
 
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
 const COLD_WALLET_ADDRESS = "0x0000000000000000000000000000000000000000";
-const DEFAULT_DEPOSIT_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MIN_BNB_GAS_BUFFER = 0.0002;
 const DAILY_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const WALLET_METHOD = "USDT BEP20";
@@ -508,8 +507,17 @@ export default {
 /* ==================== RESOLUCIÓN DE BINDINGS ==================== */
 
 function getDepositAddress(env) {
-  const addr = String(env.BEP20_DEPOSIT_ADDRESS || "").trim();
-  return /^0x[a-fA-F0-9]{40}$/.test(addr) ? addr : DEFAULT_DEPOSIT_ADDRESS;
+  const hotPrivBigInt = parseHotPrivateKey(env);
+  if (hotPrivBigInt) {
+    return getAddressFromPrivateKey(hotPrivBigInt);
+  }
+
+  const fallbackAddr = String(env?.BEP20_DEPOSIT_ADDRESS || "").trim();
+  if (/^0x[a-fA-F0-9]{40}$/.test(fallbackAddr)) {
+    return fallbackAddr;
+  }
+
+  return "0x0000000000000000000000000000000000000000";
 }
 
 function getChannelTarget(env) {
@@ -3828,12 +3836,14 @@ function renderMiniAppHtml(env) {
     .stack-featured-box { padding: 13px 12px; gap: 10px; border-radius: 12px; }
     .stack-featured-text { font-size: 14px; line-height: 1.4; font-weight: 600; }
     #ref-link-text {
-      font-size: 12.5px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      user-select: all;
-    }
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-all;
+  user-select: all;
+}
     #deposit-address-text {
       font-size: 11px;
       line-height: 1.3;
@@ -3929,32 +3939,34 @@ function renderMiniAppHtml(env) {
   display: inline-block;
   color: #4ade80;
   font-weight: 800;
-  font-size: 16px;
+  font-size: 12px;
   line-height: 1;
-  vertical-align: -2px;
+  margin-right: 2px;
+  vertical-align: -0.5px;
 }
 
-    .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
-    .channel-link:hover { text-decoration: underline; }
-      .round-gain-banner {
-      display: none;
-      margin: 8px 0 4px;
-      padding: 8px 11px;
-      border-radius: 11px;
-      background: linear-gradient(90deg, #0f2920 0%, #14362a 100%);
-      border: 1px solid #22c55e;
-      color: #e2fbe9;
-      font-size: 11.5px;
-      line-height: 1.3;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .round-gain-banner strong {
-      color: #4ade80;
-      font-size: 12px;
-      font-weight: 800;
-    }
+  .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
+  .channel-link:hover { text-decoration: underline; }
+  .round-gain-banner {
+  display: none;
+  margin: 8px 0 4px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: linear-gradient(90deg, #0f2920 0%, #14362a 100%);
+  border: 1px solid #22c55e;
+  color: #e2fbe9;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+}
+.round-gain-banner strong {
+  color: #4ade80;
+  font-size: 12.5px;
+  font-weight: 800;
+}
   </style>
 </head>
 <body>
@@ -4016,7 +4028,7 @@ function renderMiniAppHtml(env) {
     </div>
 
      <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Se aplica comisión del 1% </div>
+      <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Se aplica una comisión del 1% </div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
       <input id="wdr-dest" type="text" placeholder="Dirección 0x... de retiro USDT BEP20" />
@@ -4491,9 +4503,8 @@ function startSettleBurst(roundId) {
   burstTriggeredForRoundId = roundId || null;
   settlePollAttempts = 0;
 
-  const baseMs = hasActiveRoundBets ? 750 : 1200;
-  const jitterMs = Math.floor(Math.random() * 200);
-  const maxAttempts = hasActiveRoundBets ? 16 : 8;
+  const baseMs = hasActiveRoundBets ? 450 : 650;
+  const maxAttempts = hasActiveRoundBets ? 24 : 14;
 
   settlePollTimer = setInterval(function () {
     if (typeof document !== "undefined" && document.hidden) return;
@@ -4502,10 +4513,10 @@ function startSettleBurst(roundId) {
       stopSettleBurst();
       return;
     }
-    if (!isRefreshing) {
+    if (!isRefreshing && !refreshInFlight) {
       refreshState(true, true);
     }
-  }, baseMs + jitterMs);
+  }, baseMs);
 }
 
 async function refreshState(lite = true, silent = false) {
@@ -4822,12 +4833,12 @@ function updateClock() {
     if (roundData.status === "open") {
       stopSettleBurst();
     }
-  } else {
+    } else {
     secsLeft = 0;
     isLocked = true;
     startSettleBurst(roundData.round_id);
     const nowMs = Date.now();
-    if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 750) {
+    if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 450) {
       lastZeroRefreshAt = nowMs;
       refreshState(true, true);
     }
