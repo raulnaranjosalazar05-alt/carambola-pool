@@ -146,7 +146,7 @@ export default {
         }
         if (!round) {
           return jsonResponse(
-            { ok: false, error: "No se pudo inicializar la ronda activa. Intenta de nuevo." },
+            { ok: false, error: "No se pudo inicializar la ronda activa. Inténtalo de nuevo." },
             503
           );
         }
@@ -1078,9 +1078,6 @@ async function handleTelegramUpdate(update, env) {
   let refL2 = null;
 
   if (refL1) {
-    const queryIds = existingUser
-      ? [telegramId, refL1]
-      : [telegramId, refL1];
     const rows = await env.DB_CORE.prepare(
       `SELECT telegram_id, referrer_l1, referrer_l2 FROM users WHERE telegram_id IN (?, ?)`
     )
@@ -1252,18 +1249,17 @@ async function handleAutoDeposit(request, env) {
   try {
     receipt = await bscRpc(rpcUrl, "eth_getTransactionReceipt", [txHash]);
   } catch {
-    return jsonResponse(
-      { ok: false, error: "No se pudo consultar la red BSC en este momento. Intenta de nuevo." },
-      502
-    );
-  }
+   return jsonResponse(
+  { ok: false, error: "No se pudo verificar el depósito en este momento. Inténtalo de nuevo." },
+  502
+);
+}
 
-  if (!receipt || receipt.status !== "0x1") {
-    return jsonResponse(
-      { ok: false, error: "Transacción no confirmada o fallida en la red BSC. Revisa el hash." },
-      400
-    );
-  }
+  return jsonResponse(
+  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
+  400
+);
+}
 
   let creditedWei = 0n;
   let sawAnyUsdtTransfer = false;
@@ -1282,25 +1278,17 @@ async function handleAutoDeposit(request, env) {
   const amount = round4(weiToDecimalString(creditedWei, USDT_DECIMALS));
   if (!Number.isFinite(amount) || amount <= 0) {
     return jsonResponse(
-      {
-        ok: false,
-        error: sawAnyUsdtTransfer
-          ? "Este hash no envió USDT BEP20 a la wallet de depósito de Carambola Pool."
-          : "No se encontró transferencia de USDT BEP20 hacia la wallet de depósito en este hash.",
-      },
-      400
-    );
-  }
+  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
+  400
+);
+}
 
   if (amount < MIN_DEPOSIT_AMOUNT) {
     return jsonResponse(
-      {
-        ok: false,
-        error: `El monto recibido (${amount.toFixed(4)} ${WALLET_METHOD}) es menor al mínimo de ${MIN_DEPOSIT_AMOUNT.toFixed(4)} ${WALLET_METHOD}.`,
-      },
-      400
-    );
-  }
+  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
+  400
+);
+}
 
   const now = Date.now();
   const depositId = `DEP_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
@@ -1316,19 +1304,41 @@ async function handleAutoDeposit(request, env) {
     return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
   }
 
-    const debitResOrUpdate = await env.DB_CORE.prepare(
-  `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
-)
-  .bind(amount, now, telegramId)
-  .run();
+     let debitResOrUpdate = await env.DB_CORE.prepare(
+    `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
+  )
+    .bind(amount, now, telegramId)
+    .run();
 
-const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
-  .bind(telegramId)
-  .first();
-const balAfter =
-  typeof u?.balance === "number"
-    ? round4(u.balance)
-    : round4((debitResOrUpdate?.meta?.changes ?? 0) > 0 ? amount : 0);
+  if ((debitResOrUpdate?.meta?.changes ?? 0) === 0) {
+    const tgFirstName = sanitizeDisplayName(verified?.user?.first_name || "Jugador");
+    const tgUsername =
+      typeof verified?.user?.username === "string" && verified.user.username.trim()
+        ? verified.user.username.trim()
+        : null;
+
+    await env.DB_CORE.prepare(
+      `INSERT OR IGNORE INTO users
+        (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings, status, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, NULL, 0, 0, 0, 0, 0, 'active', ?, ?)`
+    )
+      .bind(telegramId, tgUsername, tgFirstName, now, now)
+      .run();
+
+    debitResOrUpdate = await env.DB_CORE.prepare(
+      `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
+    )
+      .bind(amount, now, telegramId)
+      .run();
+  }
+
+  const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+    .bind(telegramId)
+    .first();
+  const balAfter =
+    typeof u?.balance === "number"
+      ? round4(u.balance)
+      : round4((debitResOrUpdate?.meta?.changes ?? 0) > 0 ? amount : 0);
 
 await env.DB_LEDGER.prepare(
   `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
@@ -1559,6 +1569,25 @@ async function syncHotWalletNonceToChain(env, rpcUrl, fromAddr, failedNonce = nu
   return targetNext;
 }
 
+async function waitForBscReceiptSuccess(rpcUrl, txHash, maxAttempts = 6, delayMs = 1500) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const receipt = await bscRpc(rpcUrl, "eth_getTransactionReceipt", [txHash]);
+      if (receipt && typeof receipt.status === "string") {
+        return {
+          mined: true,
+          success: receipt.status.toLowerCase() === "0x1",
+          status: receipt.status,
+        };
+      }
+    } catch {}
+    if (i < maxAttempts - 1) {
+      await sleep(delayMs);
+    }
+  }
+  return { mined: false, success: false, status: null };
+}
+
 async function handleAutoWithdraw(request, env) {
   let body;
   try {
@@ -1608,10 +1637,61 @@ async function handleAutoWithdraw(request, env) {
       400
     );
   }
-  if (!env.BEP20_HOT_PRIVATE_KEY) {
+
+  const hotPrivBigInt = parseHotPrivateKey(env);
+  if (!hotPrivBigInt) {
     return jsonResponse(
-      { ok: false, error: "Retiros automáticos no disponibles temporalmente. Intenta más tarde." },
+      { ok: false, error: "Retiros automáticos no disponibles temporalmente. Inténtalo más tarde." },
       500
+    );
+  }
+
+  const wdrTt = BigInt(Math.round(amount * 10000));
+  const wdrFeeTt = (wdrTt * 10n) / 1000n;
+  const wdrNetTt = wdrTt - wdrFeeTt;
+  const feeAmount = round4(Number(wdrFeeTt) / 10000);
+  const netSendAmount = round4(Number(wdrNetTt) / 10000);
+
+  // 1) Verificar liquidez real en la wallet caliente ANTES de debitar al usuario
+  let hotBnbBal = null;
+  let hotUsdtBal = null;
+  try {
+    [hotBnbBal, hotUsdtBal] = await Promise.all([
+      getHotWalletBnbBalance(env),
+      getHotWalletUsdtBalance(env),
+    ]);
+  } catch {
+    return jsonResponse(
+      { ok: false, error: "No se pudo verificar la liquidez en la red BSC en este momento. Inténtalo de nuevo." },
+      503
+    );
+  }
+
+    if (hotBnbBal === null || hotBnbBal < MIN_BNB_GAS_BUFFER) {
+    await notifyAdmins(env.BOT_TOKEN, {
+      text:
+        `⛽ <b>Retiro bloqueado por gas BNB insuficiente</b>\n` +
+        `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
+        `Gas actual: <b>${hotBnbBal !== null ? hotBnbBal.toFixed(8) + " BNB" : "N/D"}</b> (mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>)`,
+      parse_mode: "HTML",
+    }).catch(() => {});
+    return jsonResponse(
+      { ok: false, error: "No se pudo procesar el retiro en este momento. Inténtalo de nuevo en unos minutos." },
+      503
+    );
+  }
+
+  if (hotUsdtBal === null || hotUsdtBal < netSendAmount) {
+    await notifyAdmins(env.BOT_TOKEN, {
+      text:
+        `🚨 <b>Retiro bloqueado por saldo USDT insuficiente en wallet caliente</b>\n` +
+        `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Neto requerido: <b>${netSendAmount.toFixed(4)} USDT</b>\n` +
+        `USDT en wallet caliente: <b>${hotUsdtBal !== null ? hotUsdtBal.toFixed(4) + " USDT" : "N/D"}</b>`,
+      parse_mode: "HTML",
+    }).catch(() => {});
+    return jsonResponse(
+      { ok: false, error: "No se pudo procesar el retiro en este momento. Inténtalo de nuevo en unos minutos." },
+      503
     );
   }
 
@@ -1630,6 +1710,7 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
+  // 2) Debitar saldo del usuario
   const debitRes = await env.DB_CORE.prepare(
     `UPDATE users
      SET balance = ROUND(balance - ?, 4), updated_at = ?
@@ -1661,13 +1742,7 @@ async function handleAutoWithdraw(request, env) {
       throw new Error("WITHDRAWAL_RESERVE_CONFLICT");
     }
   } catch {
-    await refundUserBalanceWithRetry(
-      env.DB_CORE,
-      env.BOT_TOKEN,
-      telegramId,
-      amount,
-      withdrawalId
-    );
+    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
     return jsonResponse(
       { ok: false, error: "No se pudo reservar el retiro; tu saldo ha sido devuelto." },
       409
@@ -1680,12 +1755,7 @@ async function handleAutoWithdraw(request, env) {
       .bind(withdrawalId)
       .run()
       .catch(() => {});
-    await env.DB_CORE.prepare(
-      `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
-    )
-      .bind(amount, Date.now(), telegramId)
-      .run()
-      .catch(() => {});
+    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
     const rem = round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - Math.max(0, usedAfterInsert - amount)));
     return jsonResponse(
       {
@@ -1696,36 +1766,18 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
-  const wdrTt = BigInt(Math.round(amount * 10000));
-  const wdrFeeTt = (wdrTt * 10n) / 1000n;
-  const wdrNetTt = wdrTt - wdrFeeTt;
-  const feeAmount = round4(Number(wdrFeeTt) / 10000);
-  const netSendAmount = round4(Number(wdrNetTt) / 10000);
-
   const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
   const contractAddr = env.USDT_BEP20_CONTRACT || DEFAULT_USDT_BEP20_CONTRACT;
   const tokenWei = decimalToWeiBigInt(netSendAmount.toFixed(4), USDT_DECIMALS);
-
-  const hotPrivBigInt = parseHotPrivateKey(env);
-  if (!hotPrivBigInt) {
-    await env.DB_LEDGER.prepare(`DELETE FROM withdrawals WHERE withdrawal_id = ?`)
-      .bind(withdrawalId)
-      .run()
-      .catch(() => {});
-    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
-    return jsonResponse(
-      { ok: false, error: "Clave privada BEP20 inválida en el servidor." },
-      500
-    );
-  }
-
   const hotFromAddr = getAddressFromPrivateKey(hotPrivBigInt);
+
   let expectedTxHash = null;
   let allocatedNonce = null;
 
   try {
     allocatedNonce = await allocateHotWalletNonce(env, rpcUrl, hotFromAddr);
 
+    // 3) Simula con eth_estimateGas (sin fallback silencioso) y firma
     const signed = await buildSignedBep20Transfer({
       rpcUrl,
       privateKeyHex: env.BEP20_HOT_PRIVATE_KEY,
@@ -1738,6 +1790,18 @@ async function handleAutoWithdraw(request, env) {
 
     const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
     const finalHash = sentHash || expectedTxHash;
+
+    // 4) Esperar recibo real en BSC y verificar que NO haya revertido (status === "0x1")
+    const receiptCheck = await waitForBscReceiptSuccess(rpcUrl, finalHash, 6, 1500);
+    if (receiptCheck.mined && !receiptCheck.success) {
+      throw new Error(`Transacción revertida en cadena BSC (status: ${receiptCheck.status})`);
+    }
+    if (!receiptCheck.mined) {
+      const txInPool = await bscRpc(rpcUrl, "eth_getTransactionByHash", [finalHash]).catch(() => null);
+      if (!txInPool || !txInPool.hash) {
+        throw new Error("La transacción no permaneció en el mempool de BSC");
+      }
+    }
 
     const settledAt = Date.now();
     const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
@@ -1802,114 +1866,74 @@ async function handleAutoWithdraw(request, env) {
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
 
+    // Solo recuperar si existe un recibo exitoso (0x1) en la cadena
     if (expectedTxHash) {
-      for (let i = 0; i < 3; i++) {
+      const recoveryReceipt = await waitForBscReceiptSuccess(rpcUrl, expectedTxHash, 3, 1500);
+      if (recoveryReceipt.mined && recoveryReceipt.success) {
+        const settledAt = Date.now();
+        const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+          .bind(telegramId)
+          .first();
+        const balAfter = round4(u?.balance ?? 0);
+
+        await env.DB_LEDGER.batch([
+          env.DB_LEDGER.prepare(
+            `UPDATE withdrawals SET tx_hash = ?, status = 'sent', processed_at = ? WHERE withdrawal_id = ?`
+          ).bind(expectedTxHash, settledAt, withdrawalId),
+          env.DB_LEDGER.prepare(
+            `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+             VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
+          ).bind(
+            `WS_${withdrawalId}`,
+            telegramId,
+            -amount,
+            balAfter,
+            withdrawalId,
+            `Retiro confirmado en cadena ${WALLET_METHOD} (${expectedTxHash.slice(0, 12)}...)`,
+            settledAt
+          ),
+        ]).catch(() => {});
+
+        if (feeAmount > 0) {
+          await env.DB_HISTORY.prepare(
+            `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
+            .run()
+            .catch(() => {});
+        }
+
         try {
-          const txOnChain = await bscRpc(rpcUrl, "eth_getTransactionByHash", [expectedTxHash]);
-          if (txOnChain && txOnChain.hash) {
-            const settledAt = Date.now();
-            const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
-              .bind(telegramId)
-              .first();
-            const balAfter = round4(u?.balance ?? 0);
-
-            let ledgerUpdated = false;
-            for (let attempt = 0; attempt < 2; attempt++) {
-              try {
-                await env.DB_LEDGER.batch([
-                  env.DB_LEDGER.prepare(
-                    `UPDATE withdrawals SET tx_hash = ?, status = 'sent', processed_at = ? WHERE withdrawal_id = ?`
-                  ).bind(expectedTxHash, settledAt, withdrawalId),
-                  env.DB_LEDGER.prepare(
-                    `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-                     VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
-                  ).bind(
-                    `WS_${withdrawalId}`,
-                    telegramId,
-                    -amount,
-                    balAfter,
-                    withdrawalId,
-                    `Retiro confirmado en cadena ${WALLET_METHOD} (${expectedTxHash.slice(0, 12)}...)`,
-                    settledAt
-                  ),
-                ]);
-                ledgerUpdated = true;
-                break;
-              } catch (ledgerErr) {
-                if (attempt === 0) {
-                  await sleep(150);
-                } else {
-                  await notifyAdmins(env.BOT_TOKEN, {
-                    text:
-                      `⚠️ <b>Retiro en cadena pero con asiento pendiente en ledger</b> <code>${escapeHtml(withdrawalId)}</code>\n` +
-                      `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
-                      `TX: <code>${escapeHtml(expectedTxHash)}</code> · Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
-                    parse_mode: "HTML",
-                  }).catch(() => {});
-                }
-              }
-            }
-
-            if (feeAmount > 0) {
-              try {
-                await env.DB_HISTORY.prepare(
-                  `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)`
-                )
-                  .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
-                  .run();
-              } catch (feeErr) {
-                await notifyAdmins(env.BOT_TOKEN, {
-                  text:
-                    `⚠️ <b>Fallo registrando comisión de retiro (recuperada)</b> <code>${escapeHtml(withdrawalId)}</code> ` +
-                    `(Comisión: <b>${feeAmount.toFixed(4)}</b>): <code>${escapeHtml(feeErr?.message || "error D1")}</code>`,
-                  parse_mode: "HTML",
-                }).catch(() => {});
-              }
-            }
-
-            try {
-              await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
-            } catch {}
-
-            try {
-              await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
-            } catch {}
-
-            return jsonResponse({
-              ok: true,
-              withdrawal_id: withdrawalId,
-              amount,
-              method: WALLET_METHOD,
-              tx_hash: expectedTxHash,
-              status: "sent",
-              ledger_pending: !ledgerUpdated,
-              balance: balAfter,
-              remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
-            });
-          }
+          await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
         } catch {}
-        if (i < 2) await sleep(1500);
+
+        return jsonResponse({
+          ok: true,
+          withdrawal_id: withdrawalId,
+          amount,
+          method: WALLET_METHOD,
+          tx_hash: expectedTxHash,
+          status: "sent",
+          balance: balAfter,
+          remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
+        });
       }
     }
 
- if (allocatedNonce !== null) {
-  await syncHotWalletNonceToChain(env, rpcUrl, hotFromAddr, allocatedNonce).catch(() => {});
-}
+    if (allocatedNonce !== null) {
+      await syncHotWalletNonceToChain(env, rpcUrl, hotFromAddr, allocatedNonce).catch(() => {});
+    }
 
     const refundedAt = Date.now();
     await env.DB_LEDGER.prepare(
-
-      `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
+      `UPDATE withdrawals SET tx_hash = COALESCE(?, tx_hash), status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
     )
-      .bind(refundedAt, withdrawalId)
-      .run();
+      .bind(expectedTxHash, refundedAt, withdrawalId)
+      .run()
+      .catch(() => {});
 
-    await env.DB_CORE.prepare(
-      `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
-    )
-      .bind(amount, refundedAt, telegramId)
-      .run();
+    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
 
     const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
       .bind(telegramId)
@@ -1929,19 +1953,20 @@ async function handleAutoWithdraw(request, env) {
         `Reembolso por fallo en retiro ${WALLET_METHOD}`,
         refundedAt
       )
-      .run();
+      .run()
+      .catch(() => {});
 
     await notifyAdmins(env.BOT_TOKEN, {
       text: `⚠️ <b>Fallo en el retiro automático</b> <code>${escapeHtml(withdrawalId)}</code> (User: <code>${escapeHtml(String(telegramId))}</code>, Monto: <b>${amount.toFixed(4)}</b>): <code>${escapeHtml(errMsg)}</code>`,
       parse_mode: "HTML",
-    });
+    }).catch(() => {});
 
-    return jsonResponse(
-      { ok: false, error: "No se pudo completar el envío en la red BSC; tu saldo ha sido devuelto." },
+     return jsonResponse(
+      { ok: false, error: "El retiro no pudo completarse y el saldo fue devuelto a tu cuenta. Inténtalo más tarde." },
       502
     );
-  }
-}
+    }
+    }
 
 const MIN_TRANSFER_AMOUNT = MIN_DEPOSIT_AMOUNT; // 1.0
 const MAX_TRANSFER_AMOUNT = MAX_WITHDRAW_AMOUNT; // 50.0
@@ -2100,7 +2125,7 @@ async function handleInternalTransfer(request, env) {
       transferId
     );
     return jsonResponse(
-      { ok: false, error: "No se pudo registrar la transferencia; tu saldo ha sido devuelto." },
+      { ok: false, error: "No se pudo completar la transferencia en este momento. Tu saldo sigue disponible." },
       500
     );
   }
@@ -2180,8 +2205,8 @@ async function handleInternalTransfer(request, env) {
       {
         ok: false,
         error: refundedOk
-          ? "No se pudo acreditar al destinatario; tu saldo fue devuelto."
-          : "No se pudo acreditar al destinatario; el reembolso quedó en revisión administrativa.",
+          ? "No se pudo completar la transferencia en este momento. Tu saldo sigue disponible."
+          : "La transferencia quedó en proceso de verificación. Si no se refleja en breve, Inténtalo más tarde.",
       },
       500
     );
@@ -2296,6 +2321,8 @@ async function buildSignedBep20Transfer({
     throw new Error("Clave privada BEP20 inválida o fuera de rango");
   }
   const fromAddr = getAddressFromPrivateKey(privBigInt);
+  const transferDataHex = encodeErc20TransferData(toAddress, amountWei);
+
   const [chainIdHex, nonceHex, gasPriceHex, estGasHex] = await Promise.all([
     bscRpc(rpcUrl, "eth_chainId", []),
     overrideNonce !== null && overrideNonce !== undefined
@@ -2307,21 +2334,22 @@ async function buildSignedBep20Transfer({
         from: fromAddr,
         to: tokenContract,
         value: "0x0",
-        data: encodeErc20TransferData(toAddress, amountWei),
+        data: transferDataHex,
       },
-    ]).catch(() => null),
+    ]),
   ]);
+
+  if (typeof estGasHex !== "string" || !/^0x[0-9a-fA-F]+$/.test(estGasHex.trim())) {
+    throw new Error("Simulación BEP20 fallida: contrato revertiría la transferencia");
+  }
 
   const chainId = Number(BigInt(chainIdHex));
   const nonce =
     overrideNonce !== null && overrideNonce !== undefined ? BigInt(overrideNonce) : BigInt(nonceHex);
   const gasPrice = BigInt(gasPriceHex);
-  const estimatedGas =
-    typeof estGasHex === "string" && /^0x[0-9a-fA-F]+$/.test(estGasHex.trim())
-      ? BigInt(estGasHex.trim())
-      : 65000n;
+  const estimatedGas = BigInt(estGasHex.trim());
   const gasLimit = estimatedGas + estimatedGas / 5n;
-  const dataBytes = hexToBytes(encodeErc20TransferData(toAddress, amountWei));
+  const dataBytes = hexToBytes(transferDataHex);
 
   const unsignedFields = [
     bigIntToMinimalBytes(nonce),
@@ -2661,9 +2689,9 @@ async function handlePlaceBet(request, env, ctx = null) {
       .catch(() => {});
 
     if (err?.message === "ROUND_NOT_OPEN_ON_INSERT") {
-      return jsonResponse({ ok: false, error: "La ronda cerró mientras se procesaba la apuesta" }, 409);
+      return jsonResponse({ ok: false, error: "Esta ronda acaba de cerrar. Inténtalo en la siguiente." }, 409);
     }
-    return jsonResponse({ ok: false, error: "Error registrando apuesta, saldo reembolsado" }, 500);
+    return jsonResponse({ ok: false, error: "No se pudo registrar la apuesta. Inténtalo de nuevo." }, 500);
   }
   }
 
@@ -4945,7 +4973,7 @@ function updateClock() {
       });
       const data = await res.json();
       if (!data.ok) {
-        setBetFeedback(data.error || "No se pudo apostar", "#fca5a5", 4500);
+        setBetFeedback(data.error || "No se pudo procesar la apuesta. Inténtalo de nuevo.", "#fca5a5", 4500);
         return;
       }
       const poolEs = data.pool === "size" ? "Tamaño" : "Color";
@@ -4964,7 +4992,7 @@ function updateClock() {
       );
       await refreshState(true, false);
     } catch (e) {
-      setBetFeedback("Error de red", "#fca5a5", 4500);
+      setBetFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 4500);
     }
   };
 
@@ -4991,7 +5019,7 @@ function updateClock() {
       document.getElementById("dep-ref").value = "";
       await refreshState(false, false);
     } catch (e) {
-      setWalletFeedback("Error de red", "#fca5a5", 5500);
+      setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5500);
     }
   };
 
@@ -5007,7 +5035,7 @@ function updateClock() {
       });
       const data = await res.json();
       if (!data.ok) {
-        setWalletFeedback(data.error || "Error al retirar", "#fca5a5", 5500);
+        setWalletFeedback(data.error || "No se pudo procesar el retiro. Inténtalo de nuevo en unos minutos.", "#fca5a5", 5500);
         return;
       }
       document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
@@ -5020,7 +5048,7 @@ function updateClock() {
       document.getElementById("wdr-dest").value = "";
       await refreshState(false, false);
     } catch (e) {
-      setWalletFeedback("Error de red", "#fca5a5", 5500);
+      setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5500);
     }
   };
 
@@ -5036,7 +5064,7 @@ function updateClock() {
       });
       const data = await res.json();
       if (!data.ok) {
-        setWalletFeedback(data.error || "Error al transferir", "#fca5a5", 5000);
+        setWalletFeedback(data.error || "No se pudo completar la transferencia. Inténtalo de nuevo.", "#fca5a5", 5000);
         return;
       }
       document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
@@ -5054,7 +5082,7 @@ setWalletFeedback(
       document.getElementById("trf-amount").value = "";
       await refreshState(false, false);
     } catch (e) {
-      setWalletFeedback("Error de red", "#fca5a5", 5000);
+      setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5000);
     }
   };
 
