@@ -111,6 +111,7 @@ function formatDisplayRoundNumber(rawRoundNumber) {
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
 const COLD_WALLET_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MIN_BNB_GAS_BUFFER = 0.0002;
+const LOW_BNB_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 horas entre alertas de BNB bajo
 const DAILY_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const WALLET_METHOD = "USDT BEP20";
 const DEFAULT_BSC_RPC = "https://bsc-dataseed.binance.org";
@@ -227,6 +228,14 @@ export default {
                    FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 1`
                 ).first()
             );
+
+       await Promise.all([
+      ensureHouseWithdrawalsTable(env),
+      ensureHouseTransferFeesTable(env),
+      ensureHouseRetiroFeesTable(env),
+      ensureHouseAdminRefFeesTable(env),
+      ensureGasAlertStateTable(env),
+    ]);
 
             if (lastSettledRound) {
               lastRoundSummary = await getCachedUserMeta(
@@ -491,18 +500,200 @@ export default {
   },
 
         async scheduled(event, env, ctx) {
-      ctx.waitUntil(
-        (async () => {
-           await cleanupExpiredHousePanels(env);
-           await processRoundLifecycle(env, true, ctx);
-          const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
-          if (event?.cron === dailySweepCron) {
-            await maybeSweepDailyHouseProfit(env);
+        ctx.waitUntil(runScheduledTasks(event, env, ctx));
+        },
+      };
+
+  async function reconcilePendingWithdrawals(env, limit = 10) {
+  const rows = await env.DB_LEDGER.prepare(
+    `SELECT withdrawal_id, telegram_id, amount, destination, tx_hash, created_at
+       FROM withdrawals
+      WHERE status = 'processing'
+        AND tx_hash IS NOT NULL
+      ORDER BY created_at ASC
+      LIMIT ?`
+  )
+    .bind(limit)
+    .all();
+
+  const pending = rows?.results || [];
+  if (!pending.length) return;
+
+  const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
+  const now = Date.now();
+  const staleAfterMs = 15 * 60 * 1000;
+  const staleAlertCooldownMs = 30 * 60 * 1000;
+
+  for (const w of pending) {
+    try {
+      const receipt = await bscRpc(rpcUrl, "eth_getTransactionReceipt", [w.tx_hash]);
+
+      if (receipt && typeof receipt.status === "string") {
+        const isOk = receipt.status.toLowerCase() === "0x1";
+        const grossAmount = round4(Number(w.amount || 0));
+        const destination = String(w.destination || "");
+        const telegramId = Number(w.telegram_id);
+
+        if (isOk) {
+          const claimRes = await env.DB_LEDGER.prepare(
+            `UPDATE withdrawals
+                SET status = 'sent', processed_at = ?
+              WHERE withdrawal_id = ? AND status = 'processing'`
+          )
+            .bind(now, w.withdrawal_id)
+            .run();
+
+          if ((claimRes?.meta?.changes ?? 0) > 0) {
+            const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+              .bind(telegramId)
+              .first();
+            const balAfter = round4(u?.balance ?? 0);
+
+            await env.DB_LEDGER.prepare(
+              `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+               VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
+            )
+              .bind(
+                `WS_${w.withdrawal_id}`,
+                telegramId,
+                -grossAmount,
+                balAfter,
+                w.withdrawal_id,
+                `Retiro confirmado en cadena ${WALLET_METHOD} (${String(w.tx_hash).slice(0, 12)}...)`,
+                now
+              )
+              .run()
+              .catch(() => {});
+
+            const wdrTt = BigInt(Math.round(grossAmount * 10000));
+            const wdrFeeTt = (wdrTt * 10n) / 1000n;
+            const feeAmount = round4(Number(wdrFeeTt) / 10000);
+            const netSendAmount = round4(Number(wdrTt - wdrFeeTt) / 10000);
+
+            if (feeAmount > 0) {
+              await env.DB_HISTORY.prepare(
+                `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+              )
+                .bind(`WF_${w.withdrawal_id}`, w.withdrawal_id, telegramId, grossAmount, feeAmount, netSendAmount, now)
+                .run()
+                .catch(() => {});
+            }
+
+            try {
+              await notifyIfHotBnbLow(env, `retiro ${w.withdrawal_id}`);
+            } catch {}
+
+            try {
+              await publishUserWithdrawalToChannel(env, telegramId, grossAmount, destination, w.tx_hash);
+            } catch {}
           }
-        })()
-      );
-    },
-  };
+        } else {
+          const claimFailRes = await env.DB_LEDGER.prepare(
+            `UPDATE withdrawals
+                SET status = 'failed', processed_at = ?
+              WHERE withdrawal_id = ? AND status = 'processing'`
+          )
+            .bind(now, w.withdrawal_id)
+            .run();
+
+          if ((claimFailRes?.meta?.changes ?? 0) > 0) {
+            const refundedOk = await refundUserBalanceWithRetry(
+              env.DB_CORE,
+              env,
+              telegramId,
+              grossAmount,
+              w.withdrawal_id
+            );
+
+            if (refundedOk) {
+              const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+                .bind(telegramId)
+                .first();
+              const balRestored = round4(uAfterRefund?.balance ?? grossAmount);
+
+              await env.DB_LEDGER.prepare(
+                `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+                 VALUES (?, ?, 'withdrawal_refund', ?, ?, ?, ?, ?)`
+              )
+                .bind(
+                  `WR_${w.withdrawal_id}`,
+                  telegramId,
+                  grossAmount,
+                  balRestored,
+                  w.withdrawal_id,
+                  `Reembolso por transacción revertida en BSC (${receipt.status})`,
+                  now
+                )
+                .run()
+                .catch(() => {});
+            } else {
+              const uCurrent = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+                .bind(telegramId)
+                .first();
+              const balCurrent = round4(uCurrent?.balance ?? 0);
+
+              await env.DB_LEDGER.prepare(
+                `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+                 VALUES (?, ?, 'withdrawal_refund_pending', ?, ?, ?, ?, ?)`
+              )
+                .bind(
+                  `WR_PEND_${w.withdrawal_id}`,
+                  telegramId,
+                  grossAmount,
+                  balCurrent,
+                  w.withdrawal_id,
+                  `Reembolso pendiente tras reversión BSC (${receipt.status}) — revisar saldo`,
+                  now
+                )
+                .run()
+                .catch(() => {});
+
+              await notifyAdmins(env, {
+                text:
+                  `🚨 <b>Reembolso pendiente en conciliación</b> <code>${escapeHtml(w.withdrawal_id)}</code>\n` +
+                  `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${grossAmount.toFixed(4)}</b>\n` +
+                  `TX revertida (<code>${escapeHtml(receipt.status)}</code>): <code>${escapeHtml(String(w.tx_hash))}</code>`,
+                parse_mode: "HTML",
+              }).catch(() => {});
+            }
+          }
+        }
+        continue;
+      }
+
+      const createdMs = Number(w.created_at || 0);
+      if (createdMs > 0 && now - createdMs > staleAfterMs && env.DB_HISTORY) {
+        await ensureGasAlertStateTable(env);
+        const alertKey = `stale_wdr:${w.withdrawal_id}`;
+        const alertRow = await env.DB_HISTORY.prepare(
+          `SELECT last_sent_at FROM gas_alert_state WHERE alert_key = ?`
+        )
+          .bind(alertKey)
+          .first();
+
+        const lastAlertAt = Number(alertRow?.last_sent_at || 0);
+        if (!lastAlertAt || now - lastAlertAt >= staleAlertCooldownMs) {
+          await env.DB_HISTORY.prepare(
+            `INSERT INTO gas_alert_state (alert_key, last_sent_at)
+             VALUES (?, ?)
+             ON CONFLICT(alert_key) DO UPDATE SET last_sent_at = excluded.last_sent_at`
+          )
+            .bind(alertKey, now)
+            .run();
+
+          await notifyAdmins(env, {
+            text:
+              `⏳ <b>Retiro pendiente prolongado (>15 min)</b> <code>${escapeHtml(w.withdrawal_id)}</code>\n` +
+              `Usuario: <code>${escapeHtml(String(w.telegram_id))}</code> · Monto: <b>${round4(Number(w.amount || 0)).toFixed(4)}</b>\n` +
+              `TX: <code>${escapeHtml(String(w.tx_hash))}</code>`,
+            parse_mode: "HTML",
+          }).catch(() => {});
+        }
+      }
+    } catch (_) {}
+  }
+}
 
 /* ==================== RESOLUCIÓN DE BINDINGS ==================== */
 
@@ -538,6 +729,16 @@ async function ensureHouseWithdrawalsTable(env) {
       source TEXT NOT NULL DEFAULT 'manual',
       note TEXT,
       created_at INTEGER NOT NULL
+    )`
+  ).run();
+}
+
+async function ensureGasAlertStateTable(env) {
+  if (!env.DB_HISTORY) return;
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS gas_alert_state (
+      alert_key TEXT PRIMARY KEY,
+      last_sent_at INTEGER NOT NULL
     )`
   ).run();
 }
@@ -900,17 +1101,124 @@ async function sweepHouseProfitToColdWallet(env, { trigger = "manual", force = f
   };
 }
 
+async function ensureHouseSweepLockTable(env) {
+  if (!env.DB_HISTORY) return;
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS house_sweep_locks (
+      lock_key TEXT PRIMARY KEY,
+      locked_until INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`
+  ).run();
+}
+
+async function acquireHouseSweepLock(env, lockKey, now, ttlMs) {
+  if (!env.DB_HISTORY) return true;
+  await ensureHouseSweepLockTable(env);
+
+  await env.DB_HISTORY.prepare(
+    `DELETE FROM house_sweep_locks WHERE lock_key = ? AND locked_until <= ?`
+  )
+    .bind(lockKey, now)
+    .run();
+
+  const res = await env.DB_HISTORY.prepare(
+    `INSERT OR IGNORE INTO house_sweep_locks (lock_key, locked_until, updated_at)
+     VALUES (?, ?, ?)`
+  )
+    .bind(lockKey, now + ttlMs, now)
+    .run();
+
+  return (res?.meta?.changes ?? 0) > 0;
+}
+
+async function releaseHouseSweepLock(env, lockKey) {
+  if (!env.DB_HISTORY) return;
+  await env.DB_HISTORY.prepare(
+    `DELETE FROM house_sweep_locks WHERE lock_key = ?`
+  )
+    .bind(lockKey)
+    .run()
+    .catch(() => {});
+}
+
 async function maybeSweepDailyHouseProfit(env) {
   await ensureHouseWithdrawalsTable(env);
   const now = Date.now();
-  const lastRow = await env.DB_HISTORY.prepare(
-    `SELECT MAX(created_at) AS last_sweep_at FROM house_withdrawals WHERE source = 'auto_daily'`
-  ).first();
-  const lastSweepAt = Number(lastRow?.last_sweep_at || 0);
-  if (lastSweepAt > 0 && now - lastSweepAt < DAILY_SWEEP_INTERVAL_MS) {
-    return { ok: true, skipped: true, reason: "interval_not_elapsed" };
+  const lockKey = "daily_house_sweep";
+  const lockTtlMs = 2 * 60 * 1000;
+
+  const acquired = await acquireHouseSweepLock(env, lockKey, now, lockTtlMs);
+  if (!acquired) {
+    return { ok: true, skipped: true, reason: "sweep_in_progress" };
   }
-  return sweepHouseProfitToColdWallet(env, { trigger: "auto_daily", force: false });
+
+  try {
+    const lastRow = await env.DB_HISTORY.prepare(
+      `SELECT MAX(created_at) AS last_sweep_at FROM house_withdrawals WHERE source = 'auto_daily'`
+    ).first();
+    const lastSweepAt = Number(lastRow?.last_sweep_at || 0);
+
+    // Pequeño margen de 60s para absorber ligeras variaciones del cron diario
+    if (lastSweepAt > 0 && now - lastSweepAt < DAILY_SWEEP_INTERVAL_MS - 60_000) {
+      return { ok: true, skipped: true, reason: "interval_not_elapsed" };
+    }
+
+    return await sweepHouseProfitToColdWallet(env, { trigger: "auto_daily", force: false });
+  } catch (err) {
+    await notifyAdmins(env, {
+      text:
+        `⚠️ <b>Fallo en barrido diario automático</b>\n` +
+        `Error: <code>${escapeHtml(err?.message || "fallo RPC o de red")}</code>`,
+      parse_mode: "HTML",
+    }).catch(() => {});
+    return {
+      ok: false,
+      skipped: false,
+      reason: "rpc_or_sweep_error",
+      error: err?.message || "fallo RPC o de red",
+    };
+  } finally {
+    await releaseHouseSweepLock(env, lockKey);
+  }
+}
+
+async function runScheduledTasks(event, env, ctx) {
+  const tasks = [
+    {
+      name: "cleanupExpiredHousePanels",
+      fn: () => cleanupExpiredHousePanels(env),
+    },
+    {
+      name: "processRoundLifecycle",
+      fn: () => processRoundLifecycle(env, true, ctx),
+    },
+    {
+      name: "reconcilePendingWithdrawals",
+      fn: () => reconcilePendingWithdrawals(env),
+    },
+  ];
+
+  const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
+  if (event?.cron === dailySweepCron) {
+    tasks.push({
+      name: "maybeSweepDailyHouseProfit",
+      fn: () => maybeSweepDailyHouseProfit(env),
+    });
+  }
+
+  for (const t of tasks) {
+    try {
+      await t.fn();
+    } catch (err) {
+      await notifyAdmins(env, {
+        text:
+          `⚠️ <b>Error en tarea programada</b> <code>${escapeHtml(t.name)}</code>\n` +
+          `Detalle: <code>${escapeHtml(err?.message || "error inesperado")}</code>`,
+        parse_mode: "HTML",
+      }).catch(() => {});
+    }
+  }
 }
 
 async function handleAdminHouseCommand(chatId, senderId, text, env) {
@@ -1283,7 +1591,8 @@ async function handleAutoDeposit(request, env) {
       400
     );
   }
-
+  
+  await ensureHouseWithdrawalsTable(env);
   const now = Date.now();
   const depositId = `DEP_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
 
@@ -1298,56 +1607,74 @@ async function handleAutoDeposit(request, env) {
     return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
   }
 
-     let debitResOrUpdate = await env.DB_CORE.prepare(
-    `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
+  const tgFirstName = sanitizeDisplayName(verified?.user?.first_name || "Jugador");
+  const tgUsername =
+    typeof verified?.user?.username === "string" && verified.user.username.trim()
+      ? verified.user.username.trim()
+      : null;
+
+  await env.DB_CORE.prepare(
+    `INSERT INTO users
+      (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings, status, created_at, updated_at)
+     VALUES (?, ?, ?, NULL, NULL, 0, 0, 0, 0, 0, 'active', ?, ?)
+     ON CONFLICT(telegram_id) DO UPDATE SET
+       username = COALESCE(?, username),
+       first_name = COALESCE(?, first_name),
+       status = 'active',
+       updated_at = ?`
+  )
+    .bind(
+      telegramId,
+      tgUsername,
+      tgFirstName,
+      now,
+      now,
+      tgUsername,
+      tgFirstName,
+      now
+    )
+    .run();
+
+  const creditRes = await env.DB_CORE.prepare(
+    `UPDATE users SET balance = ROUND(balance + ?, 4), status = 'active', updated_at = ? WHERE telegram_id = ?`
   )
     .bind(amount, now, telegramId)
     .run();
 
-  if ((debitResOrUpdate?.meta?.changes ?? 0) === 0) {
-    const tgFirstName = sanitizeDisplayName(verified?.user?.first_name || "Jugador");
-    const tgUsername =
-      typeof verified?.user?.username === "string" && verified.user.username.trim()
-        ? verified.user.username.trim()
-        : null;
-
-    await env.DB_CORE.prepare(
-      `INSERT OR IGNORE INTO users
-        (telegram_id, username, first_name, referrer_l1, referrer_l2, balance, locked_balance, referral_earnings, ref_l1_earnings, ref_l2_earnings, status, created_at, updated_at)
-       VALUES (?, ?, ?, NULL, NULL, 0, 0, 0, 0, 0, 'active', ?, ?)`
+  if ((creditRes?.meta?.changes ?? 0) === 0) {
+    await env.DB_LEDGER.prepare(
+      `UPDATE deposits SET status = 'pending_credit', processed_at = NULL WHERE deposit_id = ?`
     )
-      .bind(telegramId, tgUsername, tgFirstName, now, now)
-      .run();
+      .bind(depositId)
+      .run()
+      .catch(() => {});
 
-    debitResOrUpdate = await env.DB_CORE.prepare(
-      `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
-    )
-      .bind(amount, now, telegramId)
-      .run();
+    return jsonResponse(
+      { ok: false, error: "No se pudo acreditar el saldo en tu cuenta. Inténtalo de nuevo." },
+      500
+    );
   }
 
   const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
     .bind(telegramId)
     .first();
   const balAfter =
-    typeof u?.balance === "number"
-      ? round4(u.balance)
-      : round4((debitResOrUpdate?.meta?.changes ?? 0) > 0 ? amount : 0);
+    typeof u?.balance === "number" ? round4(u.balance) : round4(amount);
 
-await env.DB_LEDGER.prepare(
-  `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-   VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?)`
-)
-  .bind(
-    `DEP_${depositId}`,
-    telegramId,
-    amount,
-    balAfter,
-    depositId,
-    `Depósito automático ${WALLET_METHOD} (${txHash.slice(0, 12)}...)`,
-    now
+  await env.DB_LEDGER.prepare(
+    `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+     VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?)`
   )
-  .run();
+    .bind(
+      `DEP_${depositId}`,
+      telegramId,
+      amount,
+      balAfter,
+      depositId,
+      `Depósito automático ${WALLET_METHOD} (${txHash.slice(0, 12)}...)`,
+      now
+    )
+    .run();
 
   return jsonResponse({
     ok: true,
@@ -1358,29 +1685,6 @@ await env.DB_LEDGER.prepare(
     status: "approved",
     balance: balAfter,
   });
-}
-
-async function getWithdrawn24h(dbLedger, telegramId, now) {
-  const cutoff = now - WINDOW_24H_MS;
-  const row = await dbLedger.prepare(
-    `SELECT ROUND(COALESCE(SUM(amount), 0), 4) AS total_24h
-     FROM withdrawals
-     WHERE telegram_id = ? AND status IN ('pending', 'approved', 'sent') AND created_at >= ?`
-  )
-    .bind(telegramId, cutoff)
-    .first();
-  return round4(row?.total_24h ?? 0);
-}
-
-const LOW_BNB_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
-
-async function ensureGasAlertStateTable(env) {
-  await env.DB_HISTORY.prepare(
-    `CREATE TABLE IF NOT EXISTS gas_alert_state (
-      alert_key TEXT PRIMARY KEY,
-      last_sent_at INTEGER NOT NULL
-    )`
-  ).run();
 }
 
 async function notifyIfHotBnbLow(env, contextLabel) {
@@ -1418,7 +1722,7 @@ async function notifyIfHotBnbLow(env, contextLabel) {
   });
 }
 
-async function refundUserBalanceWithRetry(dbCore, botToken, telegramId, refundAmount, refLabel) {
+async function refundUserBalanceWithRetry(dbCore, envOrToken, telegramId, refundAmount, refLabel) {
   const amt = round4(refundAmount);
   if (!Number.isFinite(amt) || amt <= 0) return true;
 
@@ -1440,7 +1744,7 @@ async function refundUserBalanceWithRetry(dbCore, botToken, telegramId, refundAm
     }
   }
 
-  await notifyAdmins(botToken, {
+  await notifyAdmins(envOrToken, {
     text:
       `🚨 <b>Fallo crítico reembolsando saldo</b> (<code>${escapeHtml(String(refLabel))}</code>)\n` +
       `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${amt.toFixed(4)}</b>\n` +
@@ -1465,6 +1769,9 @@ async function allocateHotWalletNonce(env, rpcUrl, fromAddr) {
   await ensureHotWalletNonceTable(env);
   const addrLower = String(fromAddr || "").toLowerCase();
 
+  // Pequeño escalonamiento aleatorio para reducir colisiones simultáneas entre isolates
+  await sleep(20 + secureRandomInt(0, 60));
+
   const [latestHex, pendingHex] = await Promise.all([
     bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "latest"]).catch(() => "0x0"),
     bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "pending"]).catch(() => "0x0"),
@@ -1474,24 +1781,62 @@ async function allocateHotWalletNonce(env, rpcUrl, fromAddr) {
   const pendingNonce = /^0x[0-9a-fA-F]+$/.test(String(pendingHex || "")) ? BigInt(pendingHex) : 0n;
   const chainFloor = pendingNonce > latestNonce ? pendingNonce : latestNonce;
 
-  const row = await env.DB_HISTORY.prepare(
+  const parseStoredBigInt = (raw) => {
+    if (!raw) return 0n;
+    try {
+      const v = BigInt(String(raw).trim());
+      return v >= 0n ? v : 0n;
+    } catch {
+      return 0n;
+    }
+  };
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const row = await env.DB_HISTORY.prepare(
+      `SELECT next_nonce FROM hot_wallet_nonces WHERE address = ?`
+    )
+      .bind(addrLower)
+      .first();
+
+    const storedNext = parseStoredBigInt(row?.next_nonce);
+    const assignedNonce = storedNext > chainFloor ? storedNext : chainFloor;
+    const nextToStore = assignedNonce + 1n;
+    const now = Date.now();
+
+    await env.DB_HISTORY.prepare(
+      `INSERT INTO hot_wallet_nonces (address, next_nonce, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(address) DO UPDATE SET
+         next_nonce = excluded.next_nonce,
+         updated_at = excluded.updated_at`
+    )
+      .bind(addrLower, nextToStore.toString(), now)
+      .run();
+
+    // Breve pausa y relectura para detectar si otro envío avanzó el contador casi a la vez
+    if (attempt === 0) {
+      await sleep(25 + secureRandomInt(0, 35));
+      const checkRow = await env.DB_HISTORY.prepare(
+        `SELECT next_nonce FROM hot_wallet_nonces WHERE address = ?`
+      )
+        .bind(addrLower)
+        .first();
+      const confirmedNext = parseStoredBigInt(checkRow?.next_nonce);
+      if (confirmedNext > nextToStore) {
+        continue;
+      }
+    }
+
+    return assignedNonce;
+  }
+
+  const finalRow = await env.DB_HISTORY.prepare(
     `SELECT next_nonce FROM hot_wallet_nonces WHERE address = ?`
   )
     .bind(addrLower)
     .first();
-
-  let storedNext = 0n;
-  if (row?.next_nonce) {
-    try {
-      storedNext = BigInt(String(row.next_nonce));
-    } catch {
-      storedNext = 0n;
-    }
-  }
-
-  const assignedNonce = storedNext > chainFloor ? storedNext : chainFloor;
-  const nextToStore = assignedNonce + 1n;
-  const now = Date.now();
+  const latestStored = parseStoredBigInt(finalRow?.next_nonce);
+  const fallbackAssigned = latestStored > chainFloor ? latestStored : chainFloor;
 
   await env.DB_HISTORY.prepare(
     `INSERT INTO hot_wallet_nonces (address, next_nonce, updated_at)
@@ -1500,10 +1845,10 @@ async function allocateHotWalletNonce(env, rpcUrl, fromAddr) {
        next_nonce = excluded.next_nonce,
        updated_at = excluded.updated_at`
   )
-    .bind(addrLower, nextToStore.toString(), now)
+    .bind(addrLower, (fallbackAssigned + 1n).toString(), Date.now())
     .run();
 
-  return assignedNonce;
+  return fallbackAssigned;
 }
 
 async function syncHotWalletNonceToChain(env, rpcUrl, fromAddr, failedNonce = null) {
@@ -1563,7 +1908,7 @@ async function syncHotWalletNonceToChain(env, rpcUrl, fromAddr, failedNonce = nu
   return targetNext;
 }
 
-async function waitForBscReceiptSuccess(rpcUrl, txHash, maxAttempts = 6, delayMs = 1500) {
+async function waitForBscReceiptSuccess(rpcUrl, txHash, maxAttempts = 16, delayMs = 2000) {
   for (let i = 0; i < maxAttempts; i++) {
     try {
       const receipt = await bscRpc(rpcUrl, "eth_getTransactionReceipt", [txHash]);
@@ -1632,6 +1977,12 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
+    await Promise.all([
+    ensureHouseRetiroFeesTable(env),
+    ensureGasAlertStateTable(env),
+    ensureHotWalletNonceTable(env),
+  ]);
+
   const hotPrivBigInt = parseHotPrivateKey(env);
   if (!hotPrivBigInt) {
     return jsonResponse(
@@ -1661,7 +2012,7 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
-    if (hotBnbBal === null || hotBnbBal < MIN_BNB_GAS_BUFFER) {
+  if (hotBnbBal === null || hotBnbBal < MIN_BNB_GAS_BUFFER) {
     await notifyAdmins(env, {
       text:
         `⛽ <b>Retiro bloqueado por gas BNB insuficiente</b>\n` +
@@ -1743,17 +2094,17 @@ async function handleAutoWithdraw(request, env) {
     .bind(amount, now, telegramId, amount)
     .run();
 
+  // Al fallar el descuento de saldo tras crear el registro 'pending'
   if ((debitRes?.meta?.changes ?? 0) === 0) {
-    await env.DB_LEDGER.prepare(`DELETE FROM withdrawals WHERE withdrawal_id = ?`)
-      .bind(withdrawalId)
+    await env.DB_LEDGER.prepare(
+      `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
+    )
+      .bind(now, withdrawalId)
       .run()
       .catch(() => {});
-    const curUser = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
-      .bind(telegramId)
-      .first();
-    const curBal = round4(curUser?.balance ?? 0);
+
     return jsonResponse(
-      { ok: false, error: `Saldo insuficiente para retirar (disponible: ${curBal.toFixed(4)} ${WALLET_METHOD}).` },
+      { ok: false, error: "Saldo insuficiente para este retiro." },
       400
     );
   }
@@ -1783,10 +2134,19 @@ async function handleAutoWithdraw(request, env) {
     const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
     const finalHash = sentHash || expectedTxHash;
 
-    // 4) Esperar confirmación real en BSC (status === "0x1")
-    const receiptCheck = await waitForBscReceiptSuccess(rpcUrl, finalHash, 8, 1500);
+    await env.DB_LEDGER.prepare(
+      `UPDATE withdrawals SET tx_hash = ?, status = 'processing' WHERE withdrawal_id = ?`
+    )
+      .bind(finalHash, withdrawalId)
+      .run()
+      .catch(() => {});
+
+    // 4) Esperar confirmación real en BSC (~32s: 16 x 2000ms)
+    const receiptCheck = await waitForBscReceiptSuccess(rpcUrl, finalHash, 16, 2000);
     if (!receiptCheck.mined) {
-      throw new Error("La transacción no se confirmó a tiempo en BSC");
+      const pendingTimeoutErr = new Error("PENDING_ON_CHAIN_TIMEOUT");
+      pendingTimeoutErr.code = "PENDING_ON_CHAIN_TIMEOUT";
+      throw pendingTimeoutErr;
     }
     if (!receiptCheck.success) {
       throw new Error(`Transacción revertida en cadena BSC (status: ${receiptCheck.status})`);
@@ -1818,12 +2178,14 @@ async function handleAutoWithdraw(request, env) {
 
     if (feeAmount > 0) {
       try {
-        await env.DB_HISTORY.prepare(
-          `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        )
-          .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
-          .run();
+        await retryQuietly(() =>
+          env.DB_HISTORY.prepare(
+            `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
+            .run()
+        );
       } catch (feeErr) {
         await notifyAdmins(env, {
           text:
@@ -1852,51 +2214,84 @@ async function handleAutoWithdraw(request, env) {
       balance: balAfter,
       remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
     });
-
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
+
+    // Si ya salió a la red y solo tardó más de ~32s en minar, NO reembolsar aquí:
+    // queda en 'processing' con tx_hash para que reconcilePendingWithdrawals lo cierre.
+    if (expectedTxHash && err?.code === "PENDING_ON_CHAIN_TIMEOUT") {
+      await env.DB_LEDGER.prepare(
+        `UPDATE withdrawals SET tx_hash = COALESCE(tx_hash, ?), status = 'processing' WHERE withdrawal_id = ? AND status IN ('pending', 'processing')`
+      )
+        .bind(expectedTxHash, withdrawalId)
+        .run()
+        .catch(() => {});
+
+      const uPending = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+        .bind(telegramId)
+        .first();
+      const balPending = round4(uPending?.balance ?? 0);
+
+      return jsonResponse({
+        ok: true,
+        withdrawal_id: withdrawalId,
+        amount,
+        method: WALLET_METHOD,
+        tx_hash: expectedTxHash,
+        status: "processing",
+        balance: balPending,
+        remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
+      });
+    }
 
     // Solo recuperar si existe un recibo exitoso (0x1) en la cadena
     if (expectedTxHash) {
       const recoveryReceipt = await waitForBscReceiptSuccess(rpcUrl, expectedTxHash, 3, 1500);
       if (recoveryReceipt.mined && recoveryReceipt.success) {
         const settledAt = Date.now();
+        const claimSentRes = await env.DB_LEDGER.prepare(
+          `UPDATE withdrawals
+           SET tx_hash = COALESCE(tx_hash, ?), status = 'sent', processed_at = ?
+           WHERE withdrawal_id = ? AND status IN ('pending', 'processing')`
+        )
+          .bind(expectedTxHash, settledAt, withdrawalId)
+          .run();
+
         const u = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
           .bind(telegramId)
           .first();
         const balAfter = round4(u?.balance ?? 0);
 
-        await env.DB_LEDGER.batch([
-          env.DB_LEDGER.prepare(
-            `UPDATE withdrawals SET tx_hash = ?, status = 'sent', processed_at = ? WHERE withdrawal_id = ?`
-          ).bind(expectedTxHash, settledAt, withdrawalId),
-          env.DB_LEDGER.prepare(
-            `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-             VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
-          ).bind(
-            `WS_${withdrawalId}`,
-            telegramId,
-            -amount,
-            balAfter,
-            withdrawalId,
-            `Retiro confirmado en cadena ${WALLET_METHOD} (${expectedTxHash.slice(0, 12)}...)`,
-            settledAt
-          ),
-        ]).catch(() => {});
+        if ((claimSentRes?.meta?.changes ?? 0) > 0) {
+          await env.DB_LEDGER.batch([
+            env.DB_LEDGER.prepare(
+              `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+               VALUES (?, ?, 'withdrawal_sent', ?, ?, ?, ?, ?)`
+            ).bind(
+              `WS_${withdrawalId}`,
+              telegramId,
+              -amount,
+              balAfter,
+              withdrawalId,
+              `Retiro confirmado en cadena ${WALLET_METHOD} (${expectedTxHash.slice(0, 12)}...)`,
+              settledAt
+            ),
+          ]).catch(() => {});
 
-        if (feeAmount > 0) {
-          await env.DB_HISTORY.prepare(
-            `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          )
-            .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
-            .run()
-            .catch(() => {});
+          if (feeAmount > 0) {
+            await env.DB_HISTORY.prepare(
+              `INSERT OR IGNORE INTO house_withdrawal_fees (fee_id, withdrawal_id, telegram_id, gross_amount, fee_amount, net_sent, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
+              .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
+              .run()
+              .catch(() => {});
+          }
+
+          try {
+            await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
+          } catch {}
         }
-
-        try {
-          await publishUserWithdrawalToChannel(env, telegramId, amount, destination, expectedTxHash);
-        } catch {}
 
         return jsonResponse({
           ok: true,
@@ -1923,40 +2318,64 @@ async function handleAutoWithdraw(request, env) {
       .run()
       .catch(() => {});
 
-    await refundUserBalanceWithRetry(env.DB_CORE, env, telegramId, amount, withdrawalId);
-
-    const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
-      .bind(telegramId)
-      .first();
-    const balRestored = round4(uAfterRefund?.balance ?? amount);
+    const refundedOk = await refundUserBalanceWithRetry(
+      env.DB_CORE,
+      env,
+      telegramId,
+      amount,
+      withdrawalId
+    );
 
     await env.DB_LEDGER.prepare(
-      `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-       VALUES (?, ?, 'withdrawal_refund', ?, ?, ?, ?, ?)`
+      `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
     )
-      .bind(
-        `WR_${withdrawalId}`,
-        telegramId,
-        amount,
-        balRestored,
-        withdrawalId,
-        `Reembolso por fallo en retiro ${WALLET_METHOD}`,
-        refundedAt
-      )
+      .bind(refundedAt, withdrawalId)
       .run()
       .catch(() => {});
+
+    if (!refundedOk) {
+      await notifyAdmins(env, {
+        text:
+          `🚨 <b>Reembolso pendiente en retiro fallido</b> <code>${escapeHtml(withdrawalId)}</code>\n` +
+          `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${amount.toFixed(4)}</b>`,
+        parse_mode: "HTML",
+      }).catch(() => {});
+    }
+
+    if (refundedOk) {
+      const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+        .bind(telegramId)
+        .first();
+      const balRestored = round4(uAfterRefund?.balance ?? amount);
+
+      await env.DB_LEDGER.prepare(
+        `INSERT INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+         VALUES (?, ?, 'withdrawal_refund', ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          `WR_${withdrawalId}`,
+          telegramId,
+          amount,
+          balRestored,
+          withdrawalId,
+          `Reembolso por fallo en retiro ${WALLET_METHOD}`,
+          refundedAt
+        )
+        .run()
+        .catch(() => {});
+    }
 
     await notifyAdmins(env, {
       text: `⚠️ <b>Fallo en el retiro automático</b> <code>${escapeHtml(withdrawalId)}</code> (User: <code>${escapeHtml(String(telegramId))}</code>, Monto: <b>${amount.toFixed(4)}</b>): <code>${escapeHtml(errMsg)}</code>`,
       parse_mode: "HTML",
     }).catch(() => {});
 
-     return jsonResponse(
+    return jsonResponse(
       { ok: false, error: "El retiro no pudo completarse y el saldo fue devuelto a tu cuenta. Inténtalo más tarde." },
       502
     );
-    }
-    }
+  }
+}
 
 const MIN_TRANSFER_AMOUNT = MIN_DEPOSIT_AMOUNT; // 1.0
 const MAX_TRANSFER_AMOUNT = MAX_WITHDRAW_AMOUNT; // 50.0
@@ -2024,6 +2443,7 @@ async function handleInternalTransfer(request, env) {
     return jsonResponse({ ok: false, error: "La cuenta del destinatario no está activa." }, 400);
   }
 
+  await ensureHouseTransferFeesTable(env);
   const amtTt = BigInt(Math.round(amount * 10000));
   const feeTt = (amtTt * 10n) / 1000n; // 1% ganancia de la casa a cargo del remitente
   const feeAmount = round4(Number(feeTt) / 10000);
@@ -2109,7 +2529,7 @@ async function handleInternalTransfer(request, env) {
   } catch {
     await refundUserBalanceWithRetry(
       env.DB_CORE,
-      env.BOT_TOKEN,
+      env,
       senderId,
       totalDebit,
       transferId
@@ -2144,7 +2564,7 @@ async function handleInternalTransfer(request, env) {
     );
   }
 
-    // 4) Acreditar al destinatario; si falla, revertir reserva y saldo del remitente
+  // 4) Acreditar al destinatario; si falla, revertir reserva y saldo del remitente
   try {
     const creditRes = await env.DB_CORE.prepare(
       `UPDATE users
@@ -2158,13 +2578,13 @@ async function handleInternalTransfer(request, env) {
       throw new Error("RECIPIENT_CREDIT_FAILED");
     }
   } catch {
-  let reserveDeleted = false;
+    let reserveDeleted = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const delRes = await env.DB_LEDGER.prepare(
-          `DELETE FROM ledger_entries WHERE entry_id IN (?, ?)`
+          `DELETE FROM ledger_entries WHERE entry_id = ?`
         )
-          .bind(reserveEntryId, `TFEE_${transferId}`)
+          .bind(reserveEntryId)
           .run();
         if ((delRes?.meta?.changes ?? 0) > 0) {
           reserveDeleted = true;
@@ -2175,13 +2595,13 @@ async function handleInternalTransfer(request, env) {
       }
     }
 
-      const refundedOk = await refundUserBalanceWithRetry(
-      env.DB_CORE,
-      env.BOT_TOKEN,
-      senderId,
-      totalDebit,
-      transferId
-    );
+  const refundedOk = await refundUserBalanceWithRetry(
+  env.DB_CORE,
+  env,
+  senderId,
+  totalDebit,
+  transferId
+);
 
     if (!reserveDeleted || !refundedOk) {
       await notifyAdmins(env, {
@@ -2198,11 +2618,11 @@ async function handleInternalTransfer(request, env) {
         ok: false,
         error: refundedOk
           ? "No se pudo completar la transferencia en este momento. Tu saldo sigue disponible."
-          : "La transferencia quedó en proceso de verificación. Si no se refleja en breve, Inténtalo más tarde.",
+          : "La transferencia quedó en proceso de verificación. Si no se refleja en breve, inténtalo más tarde.",
       },
       500
     );
-   }
+  }
 
   const [senderAfterRow, recipientAfterRow] = await Promise.all([
     env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`).bind(senderId).first(),
@@ -2250,33 +2670,28 @@ async function handleInternalTransfer(request, env) {
     );
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await env.DB_LEDGER.batch(ledgerBatch);
-      break;
-    } catch (ledgerErr) {
-      if (attempt === 0) {
-        await sleep(150);
-      } else {
-        await notifyAdmins(env, {
-          text:
-            `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
-            `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
-            `Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
-          parse_mode: "HTML",
-        }).catch(() => {});
-      }
-    }
+    await retryQuietly(() => env.DB_LEDGER.batch(ledgerBatch), 3, 200);
+  } catch (ledgerErr) {
+    await notifyAdmins(env, {
+      text:
+        `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
+        `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
+        `Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
+      parse_mode: "HTML",
+    }).catch(() => {});
   }
 
-  if (feeAmount > 0) {
+    if (feeAmount > 0) {
     try {
-      await env.DB_HISTORY.prepare(
-        `INSERT OR IGNORE INTO house_transfer_fees (fee_id, transfer_id, sender_id, recipient_id, transfer_amount, fee_amount, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(`HF_${transferId}`, transferId, senderId, recipientId, amount, feeAmount, now)
-        .run();
+      await retryQuietly(() =>
+        env.DB_HISTORY.prepare(
+          `INSERT OR IGNORE INTO house_transfer_fees (fee_id, transfer_id, sender_id, recipient_id, transfer_amount, fee_amount, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(`HF_${transferId}`, transferId, senderId, recipientId, amount, feeAmount, now)
+          .run()
+      );
     } catch (err) {
       await notifyAdmins(env, {
         text:
@@ -2331,11 +2746,14 @@ async function buildSignedBep20Transfer({
     ]),
   ]);
 
-  if (typeof estGasHex !== "string" || !/^0x[0-9a-fA-F]+$/.test(estGasHex.trim())) {
-    throw new Error("Simulación BEP20 fallida: contrato revertiría la transferencia");
+  if (typeof chainIdHex !== "string" || !/^0x[0-9a-fA-F]+$/.test(chainIdHex.trim())) {
+    throw new Error("chainId RPC inválido o no disponible");
   }
-
-  const chainId = Number(BigInt(chainIdHex));
+  const chainIdBig = BigInt(chainIdHex.trim());
+  const chainId = Number(chainIdBig);
+  if (!Number.isSafeInteger(chainId) || chainId <= 0) {
+    throw new Error(`chainId fuera de rango seguro: ${chainIdHex}`);
+  }
   const nonce =
     overrideNonce !== null && overrideNonce !== undefined ? BigInt(overrideNonce) : BigInt(nonceHex);
   const gasPrice = BigInt(gasPriceHex);
@@ -2350,7 +2768,7 @@ async function buildSignedBep20Transfer({
     hexToBytes(tokenContract),
     bigIntToMinimalBytes(0n),
     dataBytes,
-    bigIntToMinimalBytes(BigInt(chainId)),
+    bigIntToMinimalBytes(chainIdBig),
     new Uint8Array(0),
     new Uint8Array(0),
   ];
@@ -3151,7 +3569,7 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
 
     const userMap = new Map();
     for (const u of usersRes.results || []) {
-      userMap.set(u.telegram_id, { ...u, balance: round4(Number(u.balance) || 0) });
+      userMap.set(Number(u.telegram_id), { ...u, balance: round4(Number(u.balance) || 0) });
     }
 
     const refTenThousandthsByUser = new Map();
@@ -3167,7 +3585,13 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
       const amtTt = toTt(bet.amount);
       rawVolumeTt += amtTt;
       const amt = ttToNum4(amtTt);
-      const user = userMap.get(bet.telegram_id);
+      
+      const user = userMap.get(Number(bet.telegram_id)) || {
+      telegram_id: Number(bet.telegram_id),
+      balance: 0,
+      referrer_l1: null,
+      referrer_l2: null,
+    };
 
       // 1.5% exacto = * 15 / 1000 (ej: 1.0000 [10000n] * 15 / 1000 = 150n -> 0.0150)
       // 1.0% exacto = * 10 / 1000 (ej: 1.0000 [10000n] * 10 / 1000 = 100n -> 0.0100)
@@ -3349,7 +3773,8 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
       cur.l2Add = round4(cur.l2Add + l2Add);
       combinedUserUpdates.set(refId, cur);
 
-      const prevRefBal = round4(userMap.get(refId)?.balance || 0);
+      const refUser = userMap.get(Number(refId)) || { balance: 0 };
+      const prevRefBal = round4(refUser.balance || 0);
       const priorDeltaForRef = ttToNum4(userBalanceDeltaTt.get(refId) || 0n);
       const refBalAfter = round4(prevRefBal + priorDeltaForRef + l1Add + l2Add);
 
@@ -3559,10 +3984,15 @@ const text =
   `🔄 <b>Color:</b> ${escapeHtml(colorLabel)}\n` +
   `🔃 <b>Tamaño:</b> ${escapeHtml(sizeLabel)}`;
 
-  const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
-  if (!diag.ok) {
+  let diag = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
+    if (diag.ok) break;
+    if (attempt === 0) await sleep(600);
+  }
+  if (!diag?.ok) {
     await notifyAdmins(env, {
-      text: `⚠️ <b>Error publicando Ronda #${escapeHtml(String(data?.roundNumber ?? ""))} en canal</b> (<code>${escapeHtml(channel)}</code>): ${escapeHtml(diag.error)}`,
+      text: `⚠️ <b>Error publicando Ronda #${escapeHtml(String(data?.roundNumber ?? ""))} en canal</b> (<code>${escapeHtml(channel)}</code>): ${escapeHtml(diag?.error || "error")}`,
       parse_mode: "HTML",
     });
     return null;
@@ -3579,16 +4009,19 @@ async function publishUserWithdrawalToChannel(env, telegramId, amount, destinati
 
   try {
     const userRow = await env.DB_CORE.prepare(
-      "SELECT first_name, last_name, username FROM users WHERE telegram_id = ?"
+      "SELECT first_name, username FROM users WHERE telegram_id = ?"
     )
       .bind(Number(telegramId))
       .first();
 
-    const fullName = [userRow?.first_name, userRow?.last_name]
-      .filter(Boolean)
-      .join(" ")
-      .trim();
-    const displayName = fullName || (userRow?.username ? `@${userRow.username}` : "");
+    const cleanFirst = sanitizeDisplayName(userRow?.first_name || "");
+    const hasCustomName = cleanFirst && cleanFirst !== "Jugador";
+    const displayName = hasCustomName
+      ? cleanFirst
+      : userRow?.username
+      ? `@${userRow.username}`
+      : "";
+
     if (displayName) {
       userLabel = `${displayName} · ID ${telegramId}`;
     }
@@ -3646,6 +4079,21 @@ async function ensureHousePanelsTable(env) {
       updated_at INTEGER NOT NULL
     )
   `).run();
+}
+
+async function retryQuietly(fn, attempts = 3, delayMs = 200) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) {
+        await sleep(delayMs);
+      }
+    }
+  }
+  throw lastErr;
 }
 
 async function deleteTelegramMessageSafe(env, chatId, messageId) {
