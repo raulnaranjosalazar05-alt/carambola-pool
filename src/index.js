@@ -755,7 +755,7 @@ async function sweepHouseProfitToColdWallet(env, { trigger = "manual", force = f
 
   const bnbBal = await getHotWalletBnbBalance(env);
   if (bnbBal === null || bnbBal < MIN_BNB_GAS_BUFFER) {
-    await notifyAdmins(env.BOT_TOKEN, {
+    await notifyAdmins(env, {
       text:
         `⛽ <b>Aviso de GAS (BNB)</b>\n\n` +
         `La wallet caliente tiene <b>${bnbBal !== null ? bnbBal.toFixed(6) + " BNB" : "saldo no disponible"}</b> (margen mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>).\n` +
@@ -1249,17 +1249,18 @@ async function handleAutoDeposit(request, env) {
   try {
     receipt = await bscRpc(rpcUrl, "eth_getTransactionReceipt", [txHash]);
   } catch {
-   return jsonResponse(
-  { ok: false, error: "No se pudo verificar el depósito en este momento. Inténtalo de nuevo." },
-  502
-);
-}
+    return jsonResponse(
+      { ok: false, error: "No se pudo verificar el depósito en este momento. Inténtalo de nuevo." },
+      502
+    );
+  }
 
-  return jsonResponse(
-  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
-  400
-);
-}
+  if (!receipt || String(receipt.status || "").toLowerCase() !== "0x1") {
+    return jsonResponse(
+      { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
+      400
+    );
+  }
 
   let creditedWei = 0n;
   let sawAnyUsdtTransfer = false;
@@ -1276,19 +1277,12 @@ async function handleAutoDeposit(request, env) {
   }
 
   const amount = round4(weiToDecimalString(creditedWei, USDT_DECIMALS));
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!sawAnyUsdtTransfer || !Number.isFinite(amount) || amount < MIN_DEPOSIT_AMOUNT) {
     return jsonResponse(
-  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
-  400
-);
-}
-
-  if (amount < MIN_DEPOSIT_AMOUNT) {
-    return jsonResponse(
-  { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
-  400
-);
-}
+      { ok: false, error: "No se pudo validar este depósito. Verifica los datos e inténtalo de nuevo." },
+      400
+    );
+  }
 
   const now = Date.now();
   const depositId = `DEP_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
@@ -1414,7 +1408,7 @@ async function notifyIfHotBnbLow(env, contextLabel) {
     .bind(now)
     .run();
 
-  await notifyAdmins(env.BOT_TOKEN, {
+  await notifyAdmins(env, {
     text:
       `⛽ <b>BNB Bajo en la Wallet Caliente</b>\n\n` +
       `Saldo actual: <b>${bnbBal.toFixed(8)} BNB</b> (mínimo: <b>${MIN_BNB_GAS_BUFFER} BNB</b>)\n` +
@@ -1668,7 +1662,7 @@ async function handleAutoWithdraw(request, env) {
   }
 
     if (hotBnbBal === null || hotBnbBal < MIN_BNB_GAS_BUFFER) {
-    await notifyAdmins(env.BOT_TOKEN, {
+    await notifyAdmins(env, {
       text:
         `⛽ <b>Retiro bloqueado por gas BNB insuficiente</b>\n` +
         `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
@@ -1682,7 +1676,7 @@ async function handleAutoWithdraw(request, env) {
   }
 
   if (hotUsdtBal === null || hotUsdtBal < netSendAmount) {
-    await notifyAdmins(env.BOT_TOKEN, {
+    await notifyAdmins(env, {
       text:
         `🚨 <b>Retiro bloqueado por saldo USDT insuficiente en wallet caliente</b>\n` +
         `Usuario: <code>${escapeHtml(String(telegramId))}</code> · Neto requerido: <b>${netSendAmount.toFixed(4)} USDT</b>\n` +
@@ -1710,41 +1704,17 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
-  // 2) Debitar saldo del usuario
-  const debitRes = await env.DB_CORE.prepare(
-    `UPDATE users
-     SET balance = ROUND(balance - ?, 4), updated_at = ?
-     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 4) >= ?`
+  // 2) Reservar cupo de 24h en DB_LEDGER y debitar saldo en DB_CORE
+  const insRes = await env.DB_LEDGER.prepare(
+    `INSERT OR IGNORE INTO withdrawals (withdrawal_id, telegram_id, amount, method, destination, tx_hash, status, created_at, processed_at)
+     VALUES (?, ?, ?, ?, ?, NULL, 'pending', ?, NULL)`
   )
-    .bind(amount, now, telegramId, amount)
+    .bind(withdrawalId, telegramId, amount, WALLET_METHOD, destination, now)
     .run();
 
-  if ((debitRes?.meta?.changes ?? 0) === 0) {
-    const curUser = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
-      .bind(telegramId)
-      .first();
-    const curBal = round4(curUser?.balance ?? 0);
+  if ((insRes?.meta?.changes ?? 0) === 0) {
     return jsonResponse(
-      { ok: false, error: `Saldo insuficiente para retirar (disponible: ${curBal.toFixed(4)} ${WALLET_METHOD}).` },
-      400
-    );
-  }
-
-  try {
-    const insRes = await env.DB_LEDGER.prepare(
-      `INSERT OR IGNORE INTO withdrawals (withdrawal_id, telegram_id, amount, method, destination, tx_hash, status, created_at, processed_at)
-       VALUES (?, ?, ?, ?, ?, NULL, 'pending', ?, NULL)`
-    )
-      .bind(withdrawalId, telegramId, amount, WALLET_METHOD, destination, now)
-      .run();
-
-    if ((insRes?.meta?.changes ?? 0) === 0) {
-      throw new Error("WITHDRAWAL_RESERVE_CONFLICT");
-    }
-  } catch {
-    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
-    return jsonResponse(
-      { ok: false, error: "No se pudo reservar el retiro; tu saldo ha sido devuelto." },
+      { ok: false, error: "No se pudo reservar el retiro; inténtalo de nuevo." },
       409
     );
   }
@@ -1755,14 +1725,36 @@ async function handleAutoWithdraw(request, env) {
       .bind(withdrawalId)
       .run()
       .catch(() => {});
-    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
     const rem = round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - Math.max(0, usedAfterInsert - amount)));
     return jsonResponse(
       {
         ok: false,
-        error: `Límite diario alcanzado por otra solicitud en curso (disponible hoy: ${rem.toFixed(2)} ${WALLET_METHOD}).`,
+        error: `Superaste el límite diario de ${DAILY_WITHDRAW_LIMIT_24H.toFixed(2)} ${WALLET_METHOD} (disponible hoy: ${rem.toFixed(2)}).`,
       },
-      409
+      400
+    );
+  }
+
+  const debitRes = await env.DB_CORE.prepare(
+    `UPDATE users
+     SET balance = ROUND(balance - ?, 4), updated_at = ?
+     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 4) >= ?`
+  )
+    .bind(amount, now, telegramId, amount)
+    .run();
+
+  if ((debitRes?.meta?.changes ?? 0) === 0) {
+    await env.DB_LEDGER.prepare(`DELETE FROM withdrawals WHERE withdrawal_id = ?`)
+      .bind(withdrawalId)
+      .run()
+      .catch(() => {});
+    const curUser = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
+      .bind(telegramId)
+      .first();
+    const curBal = round4(curUser?.balance ?? 0);
+    return jsonResponse(
+      { ok: false, error: `Saldo insuficiente para retirar (disponible: ${curBal.toFixed(4)} ${WALLET_METHOD}).` },
+      400
     );
   }
 
@@ -1791,16 +1783,13 @@ async function handleAutoWithdraw(request, env) {
     const sentHash = await bscRpc(rpcUrl, "eth_sendRawTransaction", [signed.rawTxHex]);
     const finalHash = sentHash || expectedTxHash;
 
-    // 4) Esperar recibo real en BSC y verificar que NO haya revertido (status === "0x1")
-    const receiptCheck = await waitForBscReceiptSuccess(rpcUrl, finalHash, 6, 1500);
-    if (receiptCheck.mined && !receiptCheck.success) {
-      throw new Error(`Transacción revertida en cadena BSC (status: ${receiptCheck.status})`);
-    }
+    // 4) Esperar confirmación real en BSC (status === "0x1")
+    const receiptCheck = await waitForBscReceiptSuccess(rpcUrl, finalHash, 8, 1500);
     if (!receiptCheck.mined) {
-      const txInPool = await bscRpc(rpcUrl, "eth_getTransactionByHash", [finalHash]).catch(() => null);
-      if (!txInPool || !txInPool.hash) {
-        throw new Error("La transacción no permaneció en el mempool de BSC");
-      }
+      throw new Error("La transacción no se confirmó a tiempo en BSC");
+    }
+    if (!receiptCheck.success) {
+      throw new Error(`Transacción revertida en cadena BSC (status: ${receiptCheck.status})`);
     }
 
     const settledAt = Date.now();
@@ -1836,7 +1825,7 @@ async function handleAutoWithdraw(request, env) {
           .bind(`WF_${withdrawalId}`, withdrawalId, telegramId, amount, feeAmount, netSendAmount, settledAt)
           .run();
       } catch (feeErr) {
-        await notifyAdmins(env.BOT_TOKEN, {
+        await notifyAdmins(env, {
           text:
             `⚠️ <b>Fallo registrando comisión de retiro</b> <code>${escapeHtml(withdrawalId)}</code> ` +
             `(Comisión: <b>${feeAmount.toFixed(4)}</b>): <code>${escapeHtml(feeErr?.message || "error D1")}</code>`,
@@ -1863,6 +1852,7 @@ async function handleAutoWithdraw(request, env) {
       balance: balAfter,
       remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
     });
+
   } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
 
@@ -1933,7 +1923,7 @@ async function handleAutoWithdraw(request, env) {
       .run()
       .catch(() => {});
 
-    await refundUserBalanceWithRetry(env.DB_CORE, env.BOT_TOKEN, telegramId, amount, withdrawalId);
+    await refundUserBalanceWithRetry(env.DB_CORE, env, telegramId, amount, withdrawalId);
 
     const uAfterRefund = await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`)
       .bind(telegramId)
@@ -1956,7 +1946,7 @@ async function handleAutoWithdraw(request, env) {
       .run()
       .catch(() => {});
 
-    await notifyAdmins(env.BOT_TOKEN, {
+    await notifyAdmins(env, {
       text: `⚠️ <b>Fallo en el retiro automático</b> <code>${escapeHtml(withdrawalId)}</code> (User: <code>${escapeHtml(String(telegramId))}</code>, Monto: <b>${amount.toFixed(4)}</b>): <code>${escapeHtml(errMsg)}</code>`,
       parse_mode: "HTML",
     }).catch(() => {});
@@ -2168,11 +2158,13 @@ async function handleInternalTransfer(request, env) {
       throw new Error("RECIPIENT_CREDIT_FAILED");
     }
   } catch {
-    let reserveDeleted = false;
+  let reserveDeleted = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const delRes = await env.DB_LEDGER.prepare(`DELETE FROM ledger_entries WHERE entry_id = ?`)
-          .bind(reserveEntryId)
+        const delRes = await env.DB_LEDGER.prepare(
+          `DELETE FROM ledger_entries WHERE entry_id IN (?, ?)`
+        )
+          .bind(reserveEntryId, `TFEE_${transferId}`)
           .run();
         if ((delRes?.meta?.changes ?? 0) > 0) {
           reserveDeleted = true;
@@ -2183,7 +2175,7 @@ async function handleInternalTransfer(request, env) {
       }
     }
 
-        const refundedOk = await refundUserBalanceWithRetry(
+      const refundedOk = await refundUserBalanceWithRetry(
       env.DB_CORE,
       env.BOT_TOKEN,
       senderId,
@@ -2192,7 +2184,7 @@ async function handleInternalTransfer(request, env) {
     );
 
     if (!reserveDeleted || !refundedOk) {
-      await notifyAdmins(env.BOT_TOKEN, {
+      await notifyAdmins(env, {
         text:
           `🚨 <b>Revisión manual en transferencia fallida</b> <code>${escapeHtml(transferId)}</code>\n` +
           `Remitente: <code>${escapeHtml(String(senderId))}</code> · Monto debitado: <b>${totalDebit.toFixed(4)}</b>\n` +
@@ -2266,7 +2258,7 @@ async function handleInternalTransfer(request, env) {
       if (attempt === 0) {
         await sleep(150);
       } else {
-        await notifyAdmins(env.BOT_TOKEN, {
+        await notifyAdmins(env, {
           text:
             `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
             `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
@@ -2286,7 +2278,7 @@ async function handleInternalTransfer(request, env) {
         .bind(`HF_${transferId}`, transferId, senderId, recipientId, amount, feeAmount, now)
         .run();
     } catch (err) {
-      await notifyAdmins(env.BOT_TOKEN, {
+      await notifyAdmins(env, {
         text:
           `⚠️ <b>Fallo registrando comisión de transferencia</b> <code>${escapeHtml(transferId)}</code> ` +
           `(Comisión: <b>${feeAmount.toFixed(4)}</b>): <code>${escapeHtml(err?.message || "error D1")}</code>`,
@@ -3488,7 +3480,7 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
           .catch(() => {});
       }
     } catch (err) {
-      await notifyAdmins(env.BOT_TOKEN, {
+      await notifyAdmins(env, {
         text: `⚠️ <b>Fallo la publicación de la Ronda #${channelPayload.roundNumber}</b>: <code>${escapeHtml(err?.message || "error")}</code>`,
         parse_mode: "HTML",
       }).catch(() => {});
@@ -3569,7 +3561,7 @@ const text =
 
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text);
   if (!diag.ok) {
-    await notifyAdmins(env.BOT_TOKEN, {
+    await notifyAdmins(env, {
       text: `⚠️ <b>Error publicando Ronda #${escapeHtml(String(data?.roundNumber ?? ""))} en canal</b> (<code>${escapeHtml(channel)}</code>): ${escapeHtml(diag.error)}`,
       parse_mode: "HTML",
     });
@@ -3806,7 +3798,10 @@ async function notifyAdmins(envOrToken, payload) {
   const token = isEnvObj ? envOrToken.BOT_TOKEN : envOrToken;
   if (!token) return;
 
-  const ids = isEnvObj ? getAdminIds(envOrToken) : [...ADMIN_TELEGRAM_IDS].map(String);
+  const ids = isEnvObj
+    ? getAdminIds(envOrToken)
+    : [...ADMIN_TELEGRAM_IDS].map(String);
+
   for (const adminId of ids) {
     if (!/^\d+$/.test(adminId)) continue;
     await sendTelegramMessage(token, { ...payload, chat_id: Number(adminId) });
