@@ -5341,6 +5341,7 @@ function renderMiniAppHtml(env) {
                 }
               }
             }
+          }
 
           updateClock();
         } catch (e) {
