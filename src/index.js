@@ -714,6 +714,7 @@ function getChannelTarget(env) {
 /* ==================== GANANCIA DE LA CASA Y ENVÍO DIARIO A WALLET FRÍA ==================== */
 
 async function ensureHouseWithdrawalsTable(env) {
+  if (!env.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS house_withdrawals (
       withdrawal_id TEXT PRIMARY KEY,
@@ -738,6 +739,7 @@ async function ensureGasAlertStateTable(env) {
 }
 
 async function ensureHouseTransferFeesTable(env) {
+  if (!env.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS house_transfer_fees (
       fee_id TEXT PRIMARY KEY,
@@ -750,7 +752,9 @@ async function ensureHouseTransferFeesTable(env) {
     )`
   ).run();
 }
+
 async function ensureHouseRetiroFeesTable(env) {
+if (!env.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS house_withdrawal_fees (
       fee_id TEXT PRIMARY KEY,
@@ -872,6 +876,7 @@ async function getHotWalletUsdtBalance(env) {
 const MIN_COLD_SWEEP_AMOUNT = 1.0;
 
 async function ensureHouseColdSweepsTable(env) {
+if (!env.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS house_cold_sweeps (
       sweep_id TEXT PRIMARY KEY,
@@ -1543,6 +1548,12 @@ async function handleAutoDeposit(request, env) {
   }
 
   const depositAddr = getDepositAddress(env).toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(depositAddr)) {
+    return jsonResponse(
+      { ok: false, error: "Wallet de depósito no configurada en el servidor." },
+      503
+    );
+  }
 
   const existingTx = await env.DB_LEDGER.prepare(
     `SELECT deposit_id, amount, status FROM deposits WHERE tx_reference = ?`
@@ -1594,7 +1605,7 @@ async function handleAutoDeposit(request, env) {
       400
     );
   }
-  
+
   await ensureHouseWithdrawalsTable(env);
   const now = Date.now();
   const depositId = `DEP_${telegramId}_${now}_${crypto.randomUUID().slice(0, 5)}`;
@@ -1759,6 +1770,7 @@ async function refundUserBalanceWithRetry(dbCore, envOrToken, telegramId, refund
 }
 
 async function ensureHotWalletNonceTable(env) {
+  if (!env.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS hot_wallet_nonces (
       address TEXT PRIMARY KEY,
@@ -2529,15 +2541,11 @@ async function handleInternalTransfer(request, env) {
       .bind(reserveEntryId)
       .run()
       .catch(() => {});
-    await refundUserBalanceWithRetry(
-      env.DB_CORE,
-      env,
-      senderId,
-      totalDebit,
-      transferId
-    );
+    await refundUserBalanceWithRetry(env.DB_CORE, env, senderId, totalDebit, transferId);
 
-    const remTrf = round4(Math.max(0, DAILY_TRANSFER_LIMIT_24H - Math.max(0, usedAfterReserve - amount)));
+    const remTrf = round4(
+      Math.max(0, DAILY_TRANSFER_LIMIT_24H - Math.max(0, usedAfterReserve - amount))
+    );
     return jsonResponse(
       {
         ok: false,
@@ -3715,6 +3723,7 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
             settledAt
           )
         );
+        continue;
       }
 
       const cur = combinedUserUpdates.get(refId) || { balanceAdd: 0, refAdd: 0, l1Add: 0, l2Add: 0 };
@@ -4698,7 +4707,9 @@ function renderMiniAppHtml(env) {
           if (trfAmtEl) trfAmtEl.value = "";
         }
 
-        if (target === "sec-wallet") {
+         if (target === "sec-wallet") {
+          refreshInFlight = null;
+          isRefreshing = false;
           refreshState(false, false);
         }
       };
@@ -5293,8 +5304,20 @@ function renderMiniAppHtml(env) {
                 }
               }
 
+              const trfLimEl = document.getElementById("trf-limit-24h-info");
+              if (trfLimEl) {
+                if (typeof data.user.remaining_transfer_24h === "number") {
+                  trfLimEl.textContent =
+                    "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
+                } else if (typeof data.user.transferred_24h === "number") {
+                  const remTrfCalc = Math.max(0, 150 - Number(data.user.transferred_24h || 0));
+                  trfLimEl.textContent =
+                    "Disponible en 24 horas: " + fmtNum(remTrfCalc) + " USDT BEP20";
+                }
+              }
+
               const trfBox = document.getElementById("transfers-list");
-              const trfs = data.user.transfers || [];
+              const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
               if (trfBox) {
                 if (trfs.length === 0) {
                   trfBox.textContent = "Sin transferencias recientes.";
@@ -5318,7 +5341,6 @@ function renderMiniAppHtml(env) {
                 }
               }
             }
-          }
 
           updateClock();
         } catch (e) {
@@ -5496,6 +5518,8 @@ function renderMiniAppHtml(env) {
 
         document.getElementById("trf-recipient").value = "";
         document.getElementById("trf-amount").value = "";
+        refreshInFlight = null;
+        isRefreshing = false;
         await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5000);
