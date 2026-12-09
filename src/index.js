@@ -46,7 +46,7 @@ async function getCachedPublicState(roundId, loadFreshPublicState) {
 const lockedRoundIds = new Set();
 let adminRefTableReady = false;
 const precalculatingRoundIds = new Set();
-const CHANNEL_PUBLISH_DELAY_MS = 1000;
+const CHANNEL_PUBLISH_DELAY_MS = 150;
 const USER_META_CACHE_TTL_MS = 2500;
 const userMetaCache = new Map();
 
@@ -151,10 +151,12 @@ export default {
         }
 
         if (round && now >= round.settle_at) {
-          await triggerBackgroundRoundSettlement(env, ctx);
+          const settleBg = triggerBackgroundRoundSettlement(env, ctx);
+          if (!ctx || typeof ctx.waitUntil !== "function") {
+            await settleBg;
+          }
           publicStateCache.expiresAt = 0;
           userMetaCache.clear();
-
         } else if (
           round &&
           now >= round.lock_at &&
@@ -2527,12 +2529,13 @@ async function handleInternalTransfer(request, env) {
       .bind(reserveEntryId)
       .run()
       .catch(() => {});
-    await env.DB_CORE.prepare(
-      `UPDATE users SET balance = ROUND(balance + ?, 4), updated_at = ? WHERE telegram_id = ?`
-    )
-      .bind(totalDebit, Date.now(), senderId)
-      .run()
-      .catch(() => {});
+    await refundUserBalanceWithRetry(
+      env.DB_CORE,
+      env,
+      senderId,
+      totalDebit,
+      transferId
+    );
 
     const remTrf = round4(Math.max(0, DAILY_TRANSFER_LIMIT_24H - Math.max(0, usedAfterReserve - amount)));
     return jsonResponse(
@@ -3474,7 +3477,6 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
   const ttToNum4 = (tt) => Number(tt) / 10000;
 
   let rawVolumeTt = 0n;
-  let rawPayoutTt = 0n;
   let totalVolume = 0;
   let totalPayout = 0;
   let totalHouseComm = 0;
@@ -4972,6 +4974,24 @@ function renderMiniAppHtml(env) {
     let settlePollAttempts = 0;
     let burstTriggeredForRoundId = null;
     let lastZeroRefreshAt = 0;
+    let recoveryPollTimer = null;
+
+    function stopRecoveryPoll() {
+      if (recoveryPollTimer) {
+        clearInterval(recoveryPollTimer);
+        recoveryPollTimer = null;
+      }
+    }
+
+    function startRecoveryPoll() {
+      if (recoveryPollTimer) return;
+      recoveryPollTimer = setInterval(function () {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (!isRefreshing && !refreshInFlight) {
+          refreshState(true, true);
+        }
+      }, 1500);
+    }
 
     function stopSettleBurst() {
       if (settlePollTimer) {
@@ -4979,22 +4999,25 @@ function renderMiniAppHtml(env) {
         settlePollTimer = null;
       }
       settlePollAttempts = 0;
+      stopRecoveryPoll();
     }
 
     function startSettleBurst(roundId) {
-      if (settlePollTimer) return;
+      if (settlePollTimer || recoveryPollTimer) return;
       if (roundId && burstTriggeredForRoundId === roundId) return;
       burstTriggeredForRoundId = roundId || null;
       settlePollAttempts = 0;
 
       const baseMs = 250;
-      const maxAttempts = 40;
+      const maxAttempts = 80; // ~20s de ráfaga rápida
 
       settlePollTimer = setInterval(function () {
         if (typeof document !== "undefined" && document.hidden) return;
         settlePollAttempts += 1;
         if (settlePollAttempts > maxAttempts) {
-          stopSettleBurst();
+          clearInterval(settlePollTimer);
+          settlePollTimer = null;
+          startRecoveryPoll();
           return;
         }
         if (!isRefreshing && !refreshInFlight) {
