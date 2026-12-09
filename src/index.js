@@ -4250,10 +4250,14 @@ function jsonResponse(data, status = 200) {
 }
 
 function renderMiniAppHtml(env) {
-const channel = getChannelTarget(env);
-const rawChat = typeof env?.CHAT_URL === "string" ? env.CHAT_URL.trim() : "";
-const botUsername = String(env?.BOT_USERNAME || "").trim().replace(/^@/, "");
-const depAddr = getDepositAddress(env);
+  const channel = getChannelTarget(env);
+  const rawChat = typeof env?.CHAT_URL === "string" ? env.CHAT_URL.trim() : "";
+  const botUsername = String(env?.BOT_USERNAME || "").trim().replace(/^@/, "");
+  const depAddr = getDepositAddress(env);
+  const safeBotJson = JSON.stringify(botUsername).replace(/</g, "\\u003c");
+  const safeChannelJson = JSON.stringify(channel).replace(/</g, "\\u003c");
+  const safeChatJson = JSON.stringify(rawChat).replace(/</g, "\\u003c");
+
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -4287,53 +4291,48 @@ const depAddr = getDepositAddress(env);
     .stack-featured-box { padding: 13px 12px; gap: 10px; border-radius: 12px; }
     .stack-featured-text { font-size: 14px; line-height: 1.4; font-weight: 600; }
     .ref-link-box {
-  background: #0b101b;
-  border: 1px solid #2b3f66;
-  border-radius: 10px;
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-  
-.ref-link-text {
-  font-size: 8px;
-  font-weight: 700;
-  color: skyblue;
-  letter-spacing: 0.02em;
-  word-break: break-all;
-  flex: 1;
-  min-width: 0;
-  text-shadow: 0 0 10px rgba(135, 206, 235, 0.25);
-}
-
-.epic-addr-text {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  color: #e0f2fe;
-  text-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
-}
-
-.bet-input-box {
-  background: transparent;
-  border: none;
-  padding: 0;
-  margin: 10px 0;
-}
-
-.bet-input-box input,
-#bet-amount {
-  width: 100%;
-  box-sizing: border-box;
-  background: #0b101b;
-  border: 1px solid #2b3f66;
-  border-radius: 10px;
-  padding: 12px 14px;
-  color: #f8fafc;
-}
-
+      background: #0b101b;
+      border: 1px solid #2b3f66;
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ref-link-text {
+      font-size: 8px;
+      font-weight: 700;
+      color: skyblue;
+      letter-spacing: 0.02em;
+      word-break: break-all;
+      flex: 1;
+      min-width: 0;
+      text-shadow: 0 0 10px rgba(135, 206, 235, 0.25);
+    }
+    .epic-addr-text {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #e0f2fe;
+      text-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+    }
+    .bet-input-box {
+      background: transparent;
+      border: none;
+      padding: 0;
+      margin: 10px 0;
+    }
+    .bet-input-box input,
+    #bet-amount {
+      width: 100%;
+      box-sizing: border-box;
+      background: #0b101b;
+      border: 1px solid #2b3f66;
+      border-radius: 10px;
+      padding: 12px 14px;
+      color: #f8fafc;
+    }
     .btn-copy { flex-shrink: 0; padding: 8px 12px; border: 1px solid #3b82f6; border-radius: 8px; background: #1d4ed8; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
     .btn-bet { width: 100%; padding: 12px; border: none; border-radius: 12px; background: #16a34a; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 2px; }
     .btn-sec { width: 100%; padding: 11px; border: none; border-radius: 11px; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
@@ -4373,7 +4372,6 @@ const depAddr = getDepositAddress(env);
       white-space: nowrap;
       flex: 0 0 auto;
     }
-
     .info-box { background: #0e1626; border: 1px solid #243454; border-radius: 10px; padding: 10px 12px; margin: 8px 0; font-size: 12px; color: #cbd5e1; line-height: 1.45; }
     .bottom-nav {
       position: fixed;
@@ -4418,39 +4416,38 @@ const depAddr = getDepositAddress(env);
       color: #93c5fd;
       font-weight: 700;
     }
-  .tri-icon {
-  display: inline;
-  color: #4ade80;
-  font-weight: 800;
-  font-size: 11px;
-  line-height: 1;
-  margin-right: 0;
-  letter-spacing: -2px;
-  vertical-align: 0;
-}
-
-  .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
-  .channel-link:hover { text-decoration: underline; }
-  .round-gain-banner {
-  display: none;
-  margin: 8px 0 4px;
-  padding: 9px 11px;
-  border-radius: 11px;
-  background: linear-gradient(90deg, #0f2920 0%, #14362a 100%);
-  border: 1px solid #22c55e;
-  color: #e2fbe9;
-  font-size: 12px;
-  line-height: 1.35;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  word-break: break-word;
-}
-.round-gain-banner strong {
-  color: #4ade80;
-  font-size: 12.5px;
-  font-weight: 800;
-}
+    .tri-icon {
+      display: inline;
+      color: #4ade80;
+      font-weight: 800;
+      font-size: 11px;
+      line-height: 1;
+      margin-right: 0;
+      letter-spacing: -2px;
+      vertical-align: 0;
+    }
+    .channel-link { color: #60a5fa; text-decoration: none; font-weight: 700; }
+    .channel-link:hover { text-decoration: underline; }
+    .round-gain-banner {
+      display: none;
+      margin: 8px 0 4px;
+      padding: 9px 11px;
+      border-radius: 11px;
+      background: linear-gradient(90deg, #0f2920 0%, #14362a 100%);
+      border: 1px solid #22c55e;
+      color: #e2fbe9;
+      font-size: 12px;
+      line-height: 1.35;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      word-break: break-word;
+    }
+    .round-gain-banner strong {
+      color: #4ade80;
+      font-size: 12.5px;
+      font-weight: 800;
+    }
   </style>
 </head>
 <body>
@@ -4459,7 +4456,7 @@ const depAddr = getDepositAddress(env);
       <span id="status-badge" class="badge">● Conectado</span>
       <div id="balance-view" class="balance-chip">Saldo: 0.00 USDT</div>
     </div>
-        <div id="round-gain-banner" class="round-gain-banner">
+    <div id="round-gain-banner" class="round-gain-banner">
       <span id="round-gain-main"></span>
     </div>
     <h1 style="margin-top:10px;">Carambola Pool</h1>
@@ -4467,7 +4464,7 @@ const depAddr = getDepositAddress(env);
     <p id="tg-user">Sesión: cargando...</p>
   </div>
 
- <div id="sec-play" class="card">
+  <div id="sec-play" class="card">
     <h2 style="color:#93c5fd;font-weight:700;">MERCADOS DISPONIBLES:</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
@@ -4496,23 +4493,23 @@ const depAddr = getDepositAddress(env);
 
   <div id="sec-wallet" class="card" style="display:none;">
     <h2>Depósitos, retiros y transferencias automáticas (USDT BEP20)</h2>
-     <div class="tabs" style="grid-template-columns: repeat(3, 1fr);">
-   <button type="button" id="wtab-dep" class="tab active">Depositar</button>
-   <button type="button" id="wtab-wdr" class="tab">Retirar</button>
-   <button type="button" id="wtab-trf" class="tab">Transferir</button>
- </div>
+    <div class="tabs" style="grid-template-columns: repeat(3, 1fr);">
+      <button type="button" id="wtab-dep" class="tab active">Depositar</button>
+      <button type="button" id="wtab-wdr" class="tab">Retirar</button>
+      <button type="button" id="wtab-trf" class="tab">Transferir</button>
+    </div>
 
     <div id="form-deposit">
       <div class="fixed-method">Depósito mínimo: 1 USDT BEP20 (BSC)</div>
-        <div class="wallet-box stack-featured-box">
-        <span id="deposit-address-text" class="wallet-addr epic-addr-text">${depAddr}</span>
+      <div class="wallet-box stack-featured-box">
+        <span id="deposit-address-text" class="wallet-addr epic-addr-text">${escapeHtml(depAddr)}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
       <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
       <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito automático</button>
     </div>
 
-     <div id="form-withdraw" style="display:none;">
+    <div id="form-withdraw" style="display:none;">
       <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Se aplica una comisión del 1% </div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
@@ -4520,16 +4517,16 @@ const depAddr = getDepositAddress(env);
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
-   <div id="form-transfer" style="display:none;">
-    <div class="fixed-method">Mín. 1 - Máx. 50 USDT • Comisión del 1% al remitente</div>
-    <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
-    <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
-   <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
-   <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
-   </div>
+    <div id="form-transfer" style="display:none;">
+      <div class="fixed-method">Mín. 1 - Máx. 50 USDT • Comisión del 1% al remitente</div>
+      <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
+      <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
+      <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
+      <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
+    </div>
 
     <div id="wallet-feedback" class="status-msg"></div>
-      <div id="wallet-history" style="margin-top:12px;">
+    <div id="wallet-history" style="margin-top:12px;">
       <p style="margin-bottom:6px;"><strong>Historial de depósitos:</strong></p>
       <div id="deposits-list" class="info-box" style="margin-top:0;">Sin depósitos recientes.</div>
       <p style="margin:10px 0 6px;"><strong>Historial de retiros:</strong></p>
@@ -4539,10 +4536,10 @@ const depAddr = getDepositAddress(env);
     </div>
   </div>
 
-    <div id="sec-refs" class="card" style="display:none;">
+  <div id="sec-refs" class="card" style="display:none;">
     <h2>Referidos (2 niveles)</h2>
     <p id="ref-earnings-view" style="color:#93c5fd;font-weight:700;">Ganancias totales por referidos: 0.00</p>
-         <div class="wallet-box stack-featured-box">
+    <div class="wallet-box stack-featured-box">
       <span id="ref-link-text" class="wallet-addr epic-addr-text">...</span>
       <button id="copy-ref-btn" type="button" class="btn-copy">Copiar</button>
     </div>
@@ -4569,40 +4566,40 @@ const depAddr = getDepositAddress(env);
     <div id="ref-feedback" class="status-msg"></div>
   </div>
 
-<div id="sec-results" class="card" style="display:none;">
-  <div style="margin-bottom:10px;">
-    <div class="row">
-      <h2 style="margin:0;">INFORMACIONES OFICIALES Y COMUNIDAD:</h2>
-      <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
-        <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
-        <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
+  <div id="sec-results" class="card" style="display:none;">
+    <div style="margin-bottom:10px;">
+      <div class="row">
+        <h2 style="margin:0;">INFORMACIONES OFICIALES Y COMUNIDAD:</h2>
+        <div class="links-stack" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-bottom:10px;">
+          <a id="channel-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="margin:0;text-align:left;">🌐 @CarambolaPool_Oficial</a>
+          <a id="chat-link" class="channel-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none;margin:0;text-align:left;">💬 @CarambolaPool_Chat</a>
+        </div>
       </div>
+    </div>
+
+    <div id="recent-list">Cargando...</div>
+
+    <div class="info-box" style="margin-top:12px;">
+      <strong>Retorno por acierto:</strong><br/>
+      • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
+      • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
     </div>
   </div>
 
-  <div id="recent-list">Cargando...</div>
+  <nav class="bottom-nav">
+    <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Casa</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
+    <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
+  </nav>
 
-  <div class="info-box" style="margin-top:12px;">
-    <strong>Retorno por acierto:</strong><br/>
-    • <b>Color (<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#ef4444;vertical-align:-1.5px;"></span> Rojo / <span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#3b82f6;vertical-align:-1.5px;"></span> Azul):</b> 190% (1.90x)<br/>
-    • <b>Tamaño (<span class="tri-icon">▼</span> Pequeño / <span class="tri-icon">▲</span> Grande):</b> 190% (1.90x)
-  </div>
-</div>
-
-<nav class="bottom-nav">
-  <button type="button" class="nav-btn active" data-sec="sec-play"><span class="nav-ico">©️</span><span>Casa</span></button>
-  <button type="button" class="nav-btn" data-sec="sec-wallet"><span class="nav-ico">💲</span><span>Billetera</span></button>
-  <button type="button" class="nav-btn" data-sec="sec-refs"><span class="nav-ico">👥</span><span>Referidos</span></button>
-  <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
-</nav>
-
-    <script>
+  <script>
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
       return (tg && tg.initData) || (typeof initData === "string" ? initData : "") || "";
     }
-    const BOT_USER = ${JSON.stringify(botUsername)};
+    const BOT_USER = ${safeBotJson};
     if (tg) { tg.ready(); tg.expand(); }
 
     const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
@@ -4617,17 +4614,17 @@ const depAddr = getDepositAddress(env);
     function normalizeTgUrl(raw) {
       let clean = String(raw || "").trim();
       if (!clean) return "";
-      if (/^https?:\/\//i.test(clean)) return clean;
+      if (/^https?:\\/\\//i.test(clean)) return clean;
       if (clean.startsWith("@")) clean = clean.slice(1);
       if (!clean || !isNaN(Number(clean))) return "";
       return "https://t.me/" + clean;
     }
 
-    const RAW_CHANNEL = ${JSON.stringify(channel)};
+    const RAW_CHANNEL = ${safeChannelJson};
     const channelLinkEl = document.getElementById("channel-link");
     if (channelLinkEl) {
       const chUrl = normalizeTgUrl(RAW_CHANNEL);
-      const chLabel = chUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
+      const chLabel = chUrl.replace(/^https?:\\/\\/t\\.me\\//i, "").replace(/^@/, "");
       if (chUrl && chLabel) {
         channelLinkEl.href = chUrl;
         channelLinkEl.textContent = "🌐 @" + chLabel;
@@ -4636,11 +4633,11 @@ const depAddr = getDepositAddress(env);
       }
     }
 
-    const RAW_CHAT = ${JSON.stringify(rawChat)};
+    const RAW_CHAT = ${safeChatJson};
     const chatLinkEl = document.getElementById("chat-link");
     if (chatLinkEl) {
       const ctUrl = normalizeTgUrl(RAW_CHAT);
-      const ctLabel = ctUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
+      const ctLabel = ctUrl.replace(/^https?:\\/\\/t\\.me\\//i, "").replace(/^@/, "");
       if (ctUrl && ctLabel) {
         chatLinkEl.href = ctUrl;
         chatLinkEl.textContent = "💬 @" + ctLabel;
