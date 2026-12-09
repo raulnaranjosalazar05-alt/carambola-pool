@@ -137,7 +137,7 @@ export default {
       });
     }
 
-            if (request.method === "GET" && url.pathname === "/api/state") {
+      if (request.method === "GET" && url.pathname === "/api/state") {
         const now = Date.now();
         let round = await getActiveRound(env.DB_BETS);
         if (!round) {
@@ -151,9 +151,10 @@ export default {
         }
 
         if (round && now >= round.settle_at) {
+          await triggerBackgroundRoundSettlement(env, ctx);
           publicStateCache.expiresAt = 0;
           userMetaCache.clear();
-          await triggerBackgroundRoundSettlement(env, ctx);
+
         } else if (
           round &&
           now >= round.lock_at &&
@@ -215,7 +216,7 @@ export default {
             const uid = verified.user.id;
             const lastSettledRound = await getCachedUserMeta(
               "last_settled_round",
-              1500,
+              400,
               async () =>
                 await env.DB_BETS.prepare(
                   `SELECT round_id, round_number, winning_number, winning_color, winning_size, settled_at
@@ -226,7 +227,7 @@ export default {
             if (lastSettledRound) {
               lastRoundSummary = await getCachedUserMeta(
                 `lrs:${uid}:${lastSettledRound.round_id}`,
-                2000,
+                500,
                 async () => {
                   const [wonRow, refRow] = await Promise.all([
                     env.DB_BETS.prepare(
@@ -1530,7 +1531,7 @@ async function handleAutoDeposit(request, env) {
 
   const txHash = String(body?.tx_reference || body?.tx_hash || "").trim();
   if (!txHash) {
-    return jsonResponse({ ok: false, error: "Ingresa el hash de la transacción (0x...)." }, 400);
+    return jsonResponse({ ok: false, error: "Ingresa el txHash de la transacción (0x...)." }, 400);
   }
   if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
     return jsonResponse(
@@ -2296,7 +2297,7 @@ async function handleAutoWithdraw(request, env) {
       await syncHotWalletNonceToChain(env, rpcUrl, hotFromAddr, allocatedNonce).catch(() => {});
     }
 
-    const refundedAt = Date.now();
+   const refundedAt = Date.now();
     await env.DB_LEDGER.prepare(
       `UPDATE withdrawals SET tx_hash = COALESCE(?, tx_hash), status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
     )
@@ -2311,13 +2312,6 @@ async function handleAutoWithdraw(request, env) {
       amount,
       withdrawalId
     );
-
-    await env.DB_LEDGER.prepare(
-      `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
-    )
-      .bind(refundedAt, withdrawalId)
-      .run()
-      .catch(() => {});
 
     if (!refundedOk) {
       await notifyAdmins(env, {
@@ -3614,26 +3608,12 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
       });
     }
 
-    const minHouseProfitTt = (rawVolumeTt * 250n) / SCALE; // 2.5% margen mínimo garantizado de la casa
-    const rawSafeBudgetTt = rawVolumeTt - totalRefTt - minHouseProfitTt;
-    const maxSafePayoutTt = rawSafeBudgetTt > 0n ? rawSafeBudgetTt : 0n;
-
-    const needsScaling = targetPayoutSumTt > maxSafePayoutTt && targetPayoutSumTt > 0n;
+    // Sin recorte a usuarios: cada apuesta ganadora recibe su 1.90x íntegro
     let totalPayoutTt = 0n;
 
     for (let idx = 0; idx < winningItems.length; idx++) {
       const item = winningItems[idx];
-      let payoutTt = 0n;
-
-      if (targetPayoutSumTt > 0n) {
-        payoutTt = needsScaling
-          ? (item.targetPayoutTt * maxSafePayoutTt) / targetPayoutSumTt
-          : item.targetPayoutTt;
-
-        if (needsScaling && idx === winningItems.length - 1 && totalPayoutTt + payoutTt < maxSafePayoutTt) {
-          payoutTt = maxSafePayoutTt - totalPayoutTt;
-        }
-      }
+      const payoutTt = item.targetPayoutTt;
 
       item.finalPayoutTt = payoutTt;
       totalPayoutTt += payoutTt;
@@ -3683,7 +3663,7 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
       }
     }
 
-    // Cierre exacto en diezmilésimas: todo lo no pagado a ganadores ni a referidos queda en la casa
+    // Ganancia de la casa en la ronda: lo restante tras premios y referidos (nunca por debajo de 0)
     let houseCommTt = rawVolumeTt - totalPayoutTt - totalRefTt;
     if (houseCommTt < 0n) {
       houseCommTt = 0n;
@@ -4301,7 +4281,7 @@ function renderMiniAppHtml(env) {
       gap: 8px;
     }
     .ref-link-text {
-      font-size: 8px;
+      font-size: 9px;
       font-weight: 700;
       color: skyblue;
       letter-spacing: 0.02em;
@@ -4311,7 +4291,7 @@ function renderMiniAppHtml(env) {
       text-shadow: 0 0 10px rgba(135, 206, 235, 0.25);
     }
     .epic-addr-text {
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 800;
       letter-spacing: 0.04em;
       color: #e0f2fe;
@@ -4505,7 +4485,7 @@ function renderMiniAppHtml(env) {
         <span id="deposit-address-text" class="wallet-addr epic-addr-text">${escapeHtml(depAddr)}</span>
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
-      <input id="dep-ref" type="text" placeholder="Hash de la transacción 0x... (USDT BEP20)" />
+      <input id="dep-ref" type="text" placeholder="txHash de la transacción (0x...)" />
       <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito automático</button>
     </div>
 
@@ -4513,7 +4493,7 @@ function renderMiniAppHtml(env) {
       <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Se aplica una comisión del 1% </div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
-      <input id="wdr-dest" type="text" placeholder="Dirección 0x... de retiro USDT BEP20" />
+      <input id="wdr-dest" type="text" placeholder="Wallet de destino 0x... (42 caracteres)" />
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
     </div>
 
@@ -5060,6 +5040,18 @@ function renderMiniAppHtml(env) {
           if (roundData && typeof roundData.round_number !== "undefined") {
             lastKnownRoundNumber = roundData.round_number;
           }
+          if (
+            prevRoundNum !== null &&
+            roundData &&
+            typeof roundData.round_number !== "undefined" &&
+            prevRoundNum !== roundData.round_number
+          ) {
+            setTimeout(function () {
+              if (!isRefreshing && !refreshInFlight) {
+                refreshState(true, true);
+              }
+            }, 500);
+          }
 
           renderOptions();
 
@@ -5250,7 +5242,7 @@ function renderMiniAppHtml(env) {
                     return (
                       '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                       "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
-                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
                       '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
                       "</div>"
                     );
@@ -5270,7 +5262,7 @@ function renderMiniAppHtml(env) {
                       '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                       "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
                       (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
-                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
                       '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
                       "</div>"
                     );
@@ -5348,7 +5340,9 @@ function renderMiniAppHtml(env) {
       }
 
       document.getElementById("round-info").textContent =
-        "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s";
+        secsLeft > 0
+          ? "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s"
+          : "🌀 Ronda #" + roundData.round_number + " • ⏳️ Liquidando ronda...";
 
       if (isLocked) {
         badge.textContent = "🛑 Mercado bloqueado";
@@ -5411,10 +5405,10 @@ function renderMiniAppHtml(env) {
         }
         document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
         setWalletFeedback(
-          "Acreditado +" + fmtNum(data.amount) + " USDT BEP20 (TX: " + data.tx_hash + ")",
-          "#86efac",
-          4500
-        );
+        "Acreditado +" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
+        "#86efac",
+        4500
+       );
         document.getElementById("dep-ref").value = "";
         await refreshState(false, false);
       } catch (e) {
@@ -5439,10 +5433,10 @@ function renderMiniAppHtml(env) {
         }
         document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
         setWalletFeedback(
-          "Retiro enviado -" + fmtNum(data.amount) + " USDT BEP20 (TX: " + data.tx_hash + ")",
-          "#86efac",
-          4500
-        );
+        "Retiro enviado -" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
+       "#86efac",
+      4500
+      );
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
         await refreshState(false, false);
