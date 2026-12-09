@@ -109,7 +109,6 @@ function formatDisplayRoundNumber(rawRoundNumber) {
 }
 
 // Margen de seguridad de gas en BNB (wallet caliente) y envío diario a wallet fría
-const COLD_WALLET_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MIN_BNB_GAS_BUFFER = 0.0002;
 const LOW_BNB_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 horas entre alertas de BNB bajo
 const DAILY_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -118,7 +117,6 @@ const DEFAULT_BSC_RPC = "https://bsc-dataseed.binance.org";
 const DEFAULT_USDT_BEP20_CONTRACT = "0x55d398326f99059fF775485246999027B3197955";
 const USDT_DECIMALS = 18;
 const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const ADMIN_TELEGRAM_IDS = new Set([]);
 
 export default {
   async fetch(request, env, ctx) {
@@ -155,11 +153,7 @@ export default {
         if (round && now >= round.settle_at) {
           publicStateCache.expiresAt = 0;
           userMetaCache.clear();
-          if (ctx && typeof ctx.waitUntil === "function") {
-            ctx.waitUntil(triggerBackgroundRoundSettlement(env, ctx));
-          } else {
-            await triggerBackgroundRoundSettlement(env, ctx);
-          }
+          await triggerBackgroundRoundSettlement(env, ctx);
         } else if (
           round &&
           now >= round.lock_at &&
@@ -228,14 +222,6 @@ export default {
                    FROM rounds WHERE status = 'settled' ORDER BY round_number DESC LIMIT 1`
                 ).first()
             );
-
-       await Promise.all([
-      ensureHouseWithdrawalsTable(env),
-      ensureHouseTransferFeesTable(env),
-      ensureHouseRetiroFeesTable(env),
-      ensureHouseAdminRefFeesTable(env),
-      ensureGasAlertStateTable(env),
-    ]);
 
             if (lastSettledRound) {
               lastRoundSummary = await getCachedUserMeta(
@@ -697,24 +683,29 @@ export default {
 
 /* ==================== RESOLUCIÓN DE BINDINGS ==================== */
 
+function getColdWalletAddress(env) {
+  const raw = String(env?.COLD_WALLET_ADDRESS || env?.BEP20_COLD_WALLET || "").trim();
+  if (!/^0x[a-fA-F0-9]{40}$/.test(raw)) {
+    throw new Error("COLD_WALLET_ADDRESS no configurada o inválida en variables de entorno.");
+  }
+  return raw;
+}
+
 function getDepositAddress(env) {
   const hotPrivBigInt = parseHotPrivateKey(env);
   if (hotPrivBigInt) {
     return getAddressFromPrivateKey(hotPrivBigInt);
   }
-
   const fallbackAddr = String(env?.BEP20_DEPOSIT_ADDRESS || "").trim();
   if (/^0x[a-fA-F0-9]{40}$/.test(fallbackAddr)) {
     return fallbackAddr;
   }
-
-  return "0x0000000000000000000000000000000000000000";
+  return "";
 }
 
 function getChannelTarget(env) {
-  // Soporta binding o variable RESULTS_CHANNEL (username @canal o chat_id numérico -100...)
-  const raw = env.RESULTS_CHANNEL ?? env.CHANNEL_ID ?? "@TuCanalOficial";
-  return typeof raw === "string" ? raw.trim() : String(raw);
+  const raw = env?.RESULTS_CHANNEL ?? env?.CHANNEL_ID ?? "";
+  return typeof raw === "string" ? raw.trim() : String(raw).trim();
 }
 
 /* ==================== GANANCIA DE LA CASA Y ENVÍO DIARIO A WALLET FRÍA ==================== */
@@ -785,6 +776,13 @@ async function ensureHouseAdminRefFeesTable(env) {
 }
 
 async function getHouseProfitSummary(env) {
+  await Promise.all([
+    ensureHouseWithdrawalsTable(env),
+    ensureHouseTransferFeesTable(env),
+    ensureHouseRetiroFeesTable(env),
+    ensureHouseAdminRefFeesTable(env),
+  ]);
+
   const earnedRow = await env.DB_HISTORY.prepare(
     `SELECT COALESCE(ROUND(SUM(house_commission), 4), 0) AS total_earned FROM round_history`
   ).first();
@@ -907,10 +905,7 @@ async function sweepHouseProfitToColdWallet(env, { trigger = "manual", force = f
     ensureHouseColdSweepsTable(env),
   ]);
 
-  const coldWallet = String(env.COLD_WALLET_ADDRESS || env.BEP20_COLD_WALLET || COLD_WALLET_ADDRESS).trim();
-  if (!/^0x[a-fA-F0-9]{40}$/.test(coldWallet)) {
-    throw new Error("COLD_WALLET_ADDRESS no configurada o inválida (debe ser 0x... de 42 caracteres).");
-  }
+  const coldWallet = getColdWalletAddress(env);
 
   const hotPrivBigInt = parseHotPrivateKey(env);
   if (!hotPrivBigInt) {
@@ -1199,8 +1194,8 @@ async function runScheduledTasks(event, env, ctx) {
     },
   ];
 
-  const dailySweepCron = env.DAILY_SWEEP_CRON || "0 20 * * *";
-  if (event?.cron === dailySweepCron) {
+  const dailySweepCron = String(env?.DAILY_SWEEP_CRON || "").trim();
+  if (dailySweepCron && event?.cron === dailySweepCron) {
     tasks.push({
       name: "maybeSweepDailyHouseProfit",
       fn: () => maybeSweepDailyHouseProfit(env),
@@ -1237,7 +1232,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
       getHotWalletBnbBalance(env),
       getHotWalletUsdtBalance(env),
     ]);
-    const coldDest = String(env.COLD_WALLET_ADDRESS || COLD_WALLET_ADDRESS).trim();
+    const coldDest = getColdWalletAddress(env);
     const hotPk = parseHotPrivateKey(env);
     const hotAddr = hotPk ? getAddressFromPrivateKey(hotPk) : "No configurada";
 
@@ -1316,13 +1311,16 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
   return false;
 }
 
-async function deleteIncomingMessageQuietly(botToken, chatId, messageId) {
+async function deleteTelegramMessage(botToken, chatId, messageId) {
   if (!botToken || !chatId || !messageId) return;
   try {
     await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        message_id: Number(messageId),
+      }),
     });
   } catch {}
 }
@@ -1355,8 +1353,7 @@ async function handleTelegramUpdate(update, env) {
   }
 
   // Borrar cualquier mensaje entrante para mantener limpio el chat del bot
-  await deleteIncomingMessageQuietly(env.BOT_TOKEN, chatId, msg.message_id);
-
+  await deleteTelegramMessage(env.BOT_TOKEN, chatId, msg.message_id);
   // Bloquear cualquier cosa que no sea /start para usuarios,
   // y cualquier cosa distinta a /start, /casa o /retiro para administradores
   if (!rawText || (!isAdminUser && !isStartCommand) || (isAdminUser && !isAllowedAdminCommand)) {
@@ -1449,10 +1446,20 @@ async function handleTelegramUpdate(update, env) {
   }
 
   const resultsChannel = getChannelTarget(env);
-  const chatUrl =
-    typeof env.CHAT_URL === "string" && env.CHAT_URL.trim()
-      ? env.CHAT_URL.trim()
-      : "https://t.me/TuChatOficial";
+  const chatUrl = typeof env?.CHAT_URL === "string" ? env.CHAT_URL.trim() : "";
+const channelHandle = String(resultsChannel).replace(/^@/, "");
+const inlineKeyboardRows = [];
+const socialRow = [];
+if (channelHandle) {
+  socialRow.push({ text: "🌐 Canal oficial", url: `https://t.me/${channelHandle}` });
+}
+if (chatUrl) {
+  socialRow.push({ text: "💬 Chat oficial", url: chatUrl });
+}
+if (socialRow.length > 0) {
+  inlineKeyboardRows.push(socialRow);
+}
+
     const welcomeText =
     `Bienvenid@ ${escapeHtml(firstName)} a <b>Carambola Pool</b>\n\n` +
     `⏱️ <b>Rondas cada 3 minutos:</b> Las apuestas se bloquean en los últimos <b>10 segundos</b> de cada ronda.\n\n` +
@@ -1471,21 +1478,14 @@ async function handleTelegramUpdate(update, env) {
     `🔐 Cada ronda se resuelve mediante un sistema criptográfico de generación aleatoria (SHA-256).\n\n` +
     `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
 
-  await sendTelegramMessage(env.BOT_TOKEN, {
+    await sendTelegramMessage(env.BOT_TOKEN, {
     chat_id: chatId,
     text: welcomeText,
     parse_mode: "HTML",
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: "🌐 Canal oficial", url: `https://t.me/${String(resultsChannel).replace(/^@/, "")}` },
-          { text: "💬 Chat oficial", url: chatUrl },
-        ],
-      ],
-    },
+    reply_markup: inlineKeyboardRows.length > 0 ? { inline_keyboard: inlineKeyboardRows } : undefined,
   });
-}
- 
+  }
+  
 /* ==================== TOTALES POR OPCIÓN EN RONDA ==================== */
 
 async function getRoundPoolTotals(dbBets, roundId) {
@@ -1772,14 +1772,7 @@ async function allocateHotWalletNonce(env, rpcUrl, fromAddr) {
   // Pequeño escalonamiento aleatorio para reducir colisiones simultáneas entre isolates
   await sleep(20 + secureRandomInt(0, 60));
 
-  const [latestHex, pendingHex] = await Promise.all([
-    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "latest"]).catch(() => "0x0"),
-    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "pending"]).catch(() => "0x0"),
-  ]);
-
-  const latestNonce = /^0x[0-9a-fA-F]+$/.test(String(latestHex || "")) ? BigInt(latestHex) : 0n;
-  const pendingNonce = /^0x[0-9a-fA-F]+$/.test(String(pendingHex || "")) ? BigInt(pendingHex) : 0n;
-  const chainFloor = pendingNonce > latestNonce ? pendingNonce : latestNonce;
+  const chainFloor = await getChainNonceFloor(rpcUrl, addrLower);
 
   const parseStoredBigInt = (raw) => {
     if (!raw) return 0n;
@@ -1855,14 +1848,7 @@ async function syncHotWalletNonceToChain(env, rpcUrl, fromAddr, failedNonce = nu
   await ensureHotWalletNonceTable(env);
   const addrLower = String(fromAddr || "").toLowerCase();
 
-  const [latestHex, pendingHex] = await Promise.all([
-    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "latest"]).catch(() => "0x0"),
-    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "pending"]).catch(() => "0x0"),
-  ]);
-
-  const latestNonce = /^0x[0-9a-fA-F]+$/.test(String(latestHex || "")) ? BigInt(latestHex) : 0n;
-  const pendingNonce = /^0x[0-9a-fA-F]+$/.test(String(pendingHex || "")) ? BigInt(pendingHex) : 0n;
-  const chainFloor = pendingNonce > latestNonce ? pendingNonce : latestNonce;
+  const chainFloor = await getChainNonceFloor(rpcUrl, addrLower);
 
   const row = await env.DB_HISTORY.prepare(
     `SELECT next_nonce FROM hot_wallet_nonces WHERE address = ?`
@@ -2838,10 +2824,14 @@ function weiToDecimalString(weiBigInt, decimals) {
 }
 
 function decimalToWeiBigInt(decStr, decimals) {
-  const parts = String(decStr).split(".");
-  const whole = BigInt(parts[0] || "0");
-  const fracRaw = (parts[1] || "").padEnd(decimals, "0").slice(0, decimals);
-  const frac = BigInt(fracRaw || "0");
+  const clean = String(decStr ?? "0").trim();
+  if (!/^\d+(\.\d+)?$/.test(clean)) {
+    throw new Error(`Monto decimal inválido para conversión a wei: ${clean}`);
+  }
+  const [wholePart, fracPart = ""] = clean.split(".");
+  const whole = BigInt(wholePart || "0");
+  const fracPadded = fracPart.padEnd(decimals, "0").slice(0, decimals);
+  const frac = BigInt(fracPadded || "0");
   return whole * (10n ** BigInt(decimals)) + frac;
 }
 
@@ -3275,27 +3265,6 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
     (await getActiveRound(dbBets)) ||
     (await dbBets.prepare(`SELECT * FROM rounds WHERE round_id = ?`).bind(roundId).first())
   );
-}
-
-function pickLeastAmountOption(pool, totalsMap) {
-  const options = POOL_OPTIONS[pool] || [];
-  let minVal = Infinity;
-  let candidates = [];
-
-  for (const opt of options) {
-    const amt = round4(totalsMap?.get(opt) || 0);
-    if (amt < minVal) {
-      minVal = amt;
-      candidates = [opt];
-    } else if (amt === minVal) {
-      candidates.push(opt);
-    }
-  }
-
-  if (candidates.length === 0) {
-    return options[secureRandomInt(0, options.length - 1)];
-  }
-  return candidates[secureRandomInt(0, candidates.length - 1)];
 }
 
 function getColorFromNumber(num) {
@@ -4081,6 +4050,16 @@ async function ensureHousePanelsTable(env) {
   `).run();
 }
 
+async function getChainNonceFloor(rpcUrl, addrLower) {
+  const [latestHex, pendingHex] = await Promise.all([
+    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "latest"]).catch(() => "0x0"),
+    bscRpc(rpcUrl, "eth_getTransactionCount", [addrLower, "pending"]).catch(() => "0x0"),
+  ]);
+  const latestNonce = /^0x[0-9a-fA-F]+$/.test(String(latestHex || "")) ? BigInt(latestHex) : 0n;
+  const pendingNonce = /^0x[0-9a-fA-F]+$/.test(String(pendingHex || "")) ? BigInt(pendingHex) : 0n;
+  return pendingNonce > latestNonce ? pendingNonce : latestNonce;
+}
+
 async function retryQuietly(fn, attempts = 3, delayMs = 200) {
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
@@ -4096,22 +4075,6 @@ async function retryQuietly(fn, attempts = 3, delayMs = 200) {
   throw lastErr;
 }
 
-async function deleteTelegramMessageSafe(env, chatId, messageId) {
-  if (!env.BOT_TOKEN || !chatId || !messageId) return;
-  try {
-    await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/deleteMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: Number(messageId),
-      }),
-    });
-  } catch (_) {
-    // Ignorar si el mensaje ya fue borrado o es demasiado antiguo
-  }
-}
-
 async function clearPreviousHousePanel(env, chatId, adminId) {
   if (!env.DB_HISTORY) return;
   await ensureHousePanelsTable(env);
@@ -4123,7 +4086,7 @@ async function clearPreviousHousePanel(env, chatId, adminId) {
     .first();
 
   if (row) {
-    await deleteTelegramMessageSafe(env, row.chat_id, row.message_id);
+    await deleteTelegramMessage(env.BOT_TOKEN, row.chat_id, row.message_id);
     await env.DB_HISTORY.prepare(
       `DELETE FROM house_admin_panels WHERE panel_key = ?`
     )
@@ -4178,7 +4141,7 @@ async function cleanupExpiredHousePanels(env) {
 
   const rows = expired?.results || [];
   for (const row of rows) {
-    await deleteTelegramMessageSafe(env, row.chat_id, row.message_id);
+    await deleteTelegramMessage(env.BOT_TOKEN, row.chat_id, row.message_id);
     await env.DB_HISTORY.prepare(
       `DELETE FROM house_admin_panels WHERE panel_key = ?`
     )
@@ -4246,9 +4209,7 @@ async function notifyAdmins(envOrToken, payload) {
   const token = isEnvObj ? envOrToken.BOT_TOKEN : envOrToken;
   if (!token) return;
 
-  const ids = isEnvObj
-    ? getAdminIds(envOrToken)
-    : [...ADMIN_TELEGRAM_IDS].map(String);
+  const ids = getAdminIds(envOrToken);
 
   for (const adminId of ids) {
     if (!/^\d+$/.test(adminId)) continue;
@@ -4290,13 +4251,9 @@ function jsonResponse(data, status = 200) {
 
 function renderMiniAppHtml(env) {
 const channel = getChannelTarget(env);
-const rawChat =
-  typeof env.CHAT_URL === "string" && env.CHAT_URL.trim()
-    ? env.CHAT_URL.trim()
-    : "";
-
-  const botUsername = (env.BOT_USERNAME || "TuBot_bot").replace(/^@/, "");
-  const depAddr = getDepositAddress(env);
+const rawChat = typeof env?.CHAT_URL === "string" ? env.CHAT_URL.trim() : "";
+const botUsername = String(env?.BOT_USERNAME || "").trim().replace(/^@/, "");
+const depAddr = getDepositAddress(env);
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -4341,7 +4298,7 @@ const rawChat =
 }
   
 .ref-link-text {
-  font-size: 6px;
+  font-size: 8px;
   font-weight: 700;
   color: skyblue;
   letter-spacing: 0.02em;
@@ -4352,7 +4309,7 @@ const rawChat =
 }
 
 .epic-addr-text {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #e0f2fe;
@@ -4657,35 +4614,41 @@ const rawChat =
       document.getElementById("ref-link-text").textContent = "https://t.me/" + BOT_USER + "?start=ref_" + u.id;
     }
 
-    const RAW_CHANNEL = ${JSON.stringify(channel)};
-    const channelLinkEl = document.getElementById("channel-link");
-    if (channelLinkEl) {
-      let cleanHandle = String(RAW_CHANNEL || "").trim();
-      if (cleanHandle.indexOf("@") === 0) cleanHandle = cleanHandle.slice(1);
-      if (cleanHandle.indexOf("https://t.me/") === 0) cleanHandle = cleanHandle.slice(13);
-      if (cleanHandle.indexOf("http://t.me/") === 0) cleanHandle = cleanHandle.slice(12);
-      if (cleanHandle && isNaN(Number(cleanHandle))) {
-        channelLinkEl.href = "https://t.me/" + cleanHandle;
-        channelLinkEl.textContent = "🌐 @" + cleanHandle;
-      } else {
-        channelLinkEl.style.display = "none";
-      }
-    }
-        const RAW_CHAT = ${JSON.stringify(rawChat)};
-    const chatLinkEl = document.getElementById("chat-link");
-    if (chatLinkEl) {
-      let cleanChat = String(RAW_CHAT || "").trim();
-      if (cleanChat.indexOf("@") === 0) cleanChat = cleanChat.slice(1);
-      if (cleanChat.indexOf("https://t.me/") === 0) cleanChat = cleanChat.slice(13);
-      if (cleanChat.indexOf("http://t.me/") === 0) cleanChat = cleanChat.slice(12);
-      if (cleanChat && isNaN(Number(cleanChat))) {
-        chatLinkEl.href = "https://t.me/" + cleanChat;
-        chatLinkEl.textContent = "💬 @" + cleanChat;
-        chatLinkEl.style.display = "";
-      } else {
-        chatLinkEl.style.display = "none";
-      }
-    }
+  function normalizeTgUrl(raw) {
+  let clean = String(raw || "").trim();
+  if (!clean) return "";
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith("@")) clean = clean.slice(1);
+  if (!clean || !isNaN(Number(clean))) return "";
+  return "https://t.me/" + clean;
+}
+
+const RAW_CHANNEL = ${JSON.stringify(channel)};
+const channelLinkEl = document.getElementById("channel-link");
+if (channelLinkEl) {
+  const chUrl = normalizeTgUrl(RAW_CHANNEL);
+  const chLabel = chUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
+  if (chUrl && chLabel) {
+    channelLinkEl.href = chUrl;
+    channelLinkEl.textContent = "🌐 @" + chLabel;
+  } else {
+    channelLinkEl.style.display = "none";
+  }
+}
+
+const RAW_CHAT = ${JSON.stringify(rawChat)};
+const chatLinkEl = document.getElementById("chat-link");
+if (chatLinkEl) {
+  const ctUrl = normalizeTgUrl(RAW_CHAT);
+  const ctLabel = ctUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
+  if (ctUrl && ctLabel) {
+    chatLinkEl.href = ctUrl;
+    chatLinkEl.textContent = "💬 @" + ctLabel;
+    chatLinkEl.style.display = "";
+  } else {
+    chatLinkEl.style.display = "none";
+  }
+}
 
     let betFeedbackTimer = null;
     let walletFeedbackTimer = null;
@@ -4757,8 +4720,7 @@ const rawChat =
         }
 
       if (target === "sec-wallet") {
-        const shouldLoadFullWallet = Date.now() - lastFullWalletRefreshAt > 12000;
-        refreshState(!shouldLoadFullWallet, false);
+        refreshState(false, false);
       }
       };
     });
@@ -4896,10 +4858,6 @@ const rawChat =
       return c === "blue" ? "Azul" : "Rojo";
     }
 
-    function colorDotClass(c) {
-      return c === "blue" ? "dot-blue" : "dot-red";
-    }
-
     function renderOptions() {
       const box = document.getElementById("options-container");
       box.className = "grid-opts";
@@ -5035,8 +4993,6 @@ let lastTopResultRound = null;
 let settlePollTimer = null;
 let settlePollAttempts = 0;
 let burstTriggeredForRoundId = null;
-let hasActiveRoundBets = false;
-let lastFullWalletRefreshAt = 0;
 let lastZeroRefreshAt = 0;
 
 function stopSettleBurst() {
@@ -5053,8 +5009,8 @@ function startSettleBurst(roundId) {
   burstTriggeredForRoundId = roundId || null;
   settlePollAttempts = 0;
 
-  const baseMs = hasActiveRoundBets ? 450 : 650;
-  const maxAttempts = hasActiveRoundBets ? 24 : 14;
+  const baseMs = 250;
+  const maxAttempts = 40;
 
   settlePollTimer = setInterval(function () {
     if (typeof document !== "undefined" && document.hidden) return;
@@ -5249,7 +5205,6 @@ async function refreshState(lite = true, silent = false) {
       }
 
       const betsBox = document.getElementById("my-bets");
-      hasActiveRoundBets = Array.isArray(data.user.round_bets) && data.user.round_bets.length > 0;
         if (!data.user.round_bets || data.user.round_bets.length === 0) {
           betsBox.textContent = "Ninguna aún";
         } else {
@@ -5346,7 +5301,6 @@ if (trfBox) {
 
       updateClock();
        if (!lite && data.user) {
-        lastFullWalletRefreshAt = Date.now();
       }
     } catch (e) {
       if (!silent) console.error("Error refrescando estado:", e);
@@ -5358,8 +5312,6 @@ if (trfBox) {
 
   return refreshInFlight;
 }
-
-const ROUND_SECONDS = 180;
 
 function updateClock() {
   const btn = document.getElementById("btn-place-bet");
@@ -5375,7 +5327,7 @@ function updateClock() {
   let secsLeft;
   let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
 
-    if (remainingMs > 0) {
+   if (remainingMs > 0) {
     secsLeft = Math.ceil(remainingMs / 1000);
     if (roundData.status === "open") {
       stopSettleBurst();
@@ -5385,7 +5337,7 @@ function updateClock() {
     isLocked = true;
     startSettleBurst(roundData.round_id);
     const nowMs = Date.now();
-    if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 450) {
+    if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 250) {
       lastZeroRefreshAt = nowMs;
       refreshState(true, true);
     }
@@ -5529,8 +5481,8 @@ setWalletFeedback(
     }
   };
 
-    renderOptions();
-    refreshState(false, false);
+   renderOptions();
+    refreshState(true, false);
     setInterval(updateClock, 250);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function () { refreshState(true, true); }, 40000);
@@ -5542,4 +5494,4 @@ setWalletFeedback(
   </script>
 </body>
 </html>`;
-}
+  }
