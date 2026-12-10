@@ -772,6 +772,7 @@ if (!env.DB_HISTORY) return;
 
 async function ensureHouseAdminRefFeesTable(env) {
   if (adminRefTableReady) return;
+  if (!env?.DB_HISTORY) return;
   await env.DB_HISTORY.prepare(
     `CREATE TABLE IF NOT EXISTS house_admin_ref_fees (
       ref_fee_id TEXT PRIMARY KEY,
@@ -785,6 +786,16 @@ async function ensureHouseAdminRefFeesTable(env) {
 }
 
 async function getHouseProfitSummary(env) {
+  if (!env?.DB_HISTORY || !env?.DB_CORE) {
+    return {
+      totalEarned: 0,
+      totalWithdrawn: 0,
+      availableProfit: 0,
+      usersBalance: 0,
+      lastAutoAt: 0,
+    };
+  }
+
   await Promise.all([
     ensureHouseWithdrawalsTable(env),
     ensureHouseTransferFeesTable(env),
@@ -1058,32 +1069,48 @@ async function sweepHouseProfitToColdWallet(env, { trigger = "manual", force = f
 
   const sourceType = trigger === "auto_daily" ? "auto_daily" : "manual";
 
-  await env.DB_HISTORY.batch([
-    env.DB_HISTORY.prepare(
-      `INSERT INTO house_cold_sweeps (sweep_id, trigger_type, amount, cold_wallet, tx_hash, status, note, created_at)
-       VALUES (?, ?, ?, ?, ?, 'sent', ?, ?)`
-    ).bind(
-      sweepId,
-      trigger,
-      amountToSweep,
-      coldWallet,
-      finalHash,
-      `Trigger: ${trigger} | Disponible previo: ${availableProfit.toFixed(4)}`,
-      now
-    ),
-    env.DB_HISTORY.prepare(
-      `INSERT INTO house_withdrawals (withdrawal_id, amount, destination, tx_hash, source, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      sweepId,
-      amountToSweep,
-      coldWallet,
-      finalHash,
-      sourceType,
-      `Barrido ganancia casa (${trigger})`,
-      now
-    ),
-  ]);
+  try {
+    await retryQuietly(
+      () =>
+        env.DB_HISTORY.batch([
+          env.DB_HISTORY.prepare(
+            `INSERT INTO house_cold_sweeps (sweep_id, trigger_type, amount, cold_wallet, tx_hash, status, note, created_at)
+             VALUES (?, ?, ?, ?, ?, 'sent', ?, ?)`
+          ).bind(
+            sweepId,
+            trigger,
+            amountToSweep,
+            coldWallet,
+            finalHash,
+            `Trigger: ${trigger} | Disponible previo: ${availableProfit.toFixed(4)}`,
+            now
+          ),
+          env.DB_HISTORY.prepare(
+            `INSERT INTO house_withdrawals (withdrawal_id, amount, destination, tx_hash, source, note, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            sweepId,
+            amountToSweep,
+            coldWallet,
+            finalHash,
+            sourceType,
+            `Barrido ganancia de la casa (${trigger})`,
+            now
+          ),
+        ]),
+      3,
+      250
+    );
+  } catch (dbErr) {
+    const dbMsg = dbErr?.message || "error escribiendo historial en D1";
+    const wrappedErr = new Error(
+      `TX enviada en BSC (${finalHash}) pero falló registrar en DB_HISTORY: ${dbMsg}`
+    );
+    wrappedErr.txHash = finalHash;
+    wrappedErr.sweepId = sweepId;
+    wrappedErr.amount = amountToSweep;
+    throw wrappedErr;
+  }
 
   try {
     await notifyIfHotBnbLow(env, `barrido ${sweepId}`);
@@ -1233,7 +1260,7 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
 
   const trimmed = String(text || "").trim();
   const lower = trimmed.toLowerCase();
-
+  
   if (lower === "/casa") {
     await clearPreviousHousePanel(env, chatId, senderId);
 
@@ -1242,7 +1269,12 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
       getHotWalletBnbBalance(env),
       getHotWalletUsdtBalance(env),
     ]);
-    const coldDest = getColdWalletAddress(env);
+
+    let coldDest = "No configurada o inválida";
+    try {
+      coldDest = getColdWalletAddress(env);
+    } catch {}
+
     const hotPk = parseHotPrivateKey(env);
     const hotAddr = hotPk ? getAddressFromPrivateKey(hotPk) : "No configurada";
 
@@ -1973,7 +2005,8 @@ async function handleAutoWithdraw(request, env) {
       400
     );
   }
-  if (destination.toLowerCase() === getDepositAddress(env).toLowerCase()) {
+    const depositAddr = getDepositAddress(env).toLowerCase();
+  if (depositAddr && destination.toLowerCase() === depositAddr) {
     return jsonResponse(
       { ok: false, error: "No puedes retirar hacia la wallet de depósito de Carambola Pool." },
       400
@@ -2058,7 +2091,22 @@ async function handleAutoWithdraw(request, env) {
     );
   }
 
-  // 2) Reservar cupo de 24h en DB_LEDGER y debitar saldo en DB_CORE
+  // 2) Debitar saldo en DB_CORE primero y luego registrar el retiro en DB_LEDGER
+  const debitRes = await env.DB_CORE.prepare(
+    `UPDATE users
+     SET balance = ROUND(balance - ?, 4), updated_at = ?
+     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 4) >= ?`
+  )
+    .bind(amount, now, telegramId, amount)
+    .run();
+
+  if ((debitRes?.meta?.changes ?? 0) === 0) {
+    return jsonResponse(
+      { ok: false, error: "Saldo insuficiente para este retiro." },
+      400
+    );
+  }
+
   const insRes = await env.DB_LEDGER.prepare(
     `INSERT OR IGNORE INTO withdrawals (withdrawal_id, telegram_id, amount, method, destination, tx_hash, status, created_at, processed_at)
      VALUES (?, ?, ?, ?, ?, NULL, 'pending', ?, NULL)`
@@ -2067,8 +2115,9 @@ async function handleAutoWithdraw(request, env) {
     .run();
 
   if ((insRes?.meta?.changes ?? 0) === 0) {
+    await refundUserBalanceWithRetry(env.DB_CORE, env, telegramId, amount, withdrawalId);
     return jsonResponse(
-      { ok: false, error: "No se pudo reservar el retiro; inténtalo de nuevo." },
+      { ok: false, error: "No se pudo reservar el retiro; tu saldo fue devuelto. Inténtalo de nuevo." },
       409
     );
   }
@@ -2079,35 +2128,13 @@ async function handleAutoWithdraw(request, env) {
       .bind(withdrawalId)
       .run()
       .catch(() => {});
+    await refundUserBalanceWithRetry(env.DB_CORE, env, telegramId, amount, withdrawalId);
     const rem = round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - Math.max(0, usedAfterInsert - amount)));
     return jsonResponse(
       {
         ok: false,
         error: `Superaste el límite diario de ${DAILY_WITHDRAW_LIMIT_24H.toFixed(2)} ${WALLET_METHOD} (disponible hoy: ${rem.toFixed(2)}).`,
       },
-      400
-    );
-  }
-
-  const debitRes = await env.DB_CORE.prepare(
-    `UPDATE users
-     SET balance = ROUND(balance - ?, 4), updated_at = ?
-     WHERE telegram_id = ? AND status = 'active' AND ROUND(balance, 4) >= ?`
-  )
-    .bind(amount, now, telegramId, amount)
-    .run();
-
-  // Al fallar el descuento de saldo tras crear el registro 'pending'
-  if ((debitRes?.meta?.changes ?? 0) === 0) {
-    await env.DB_LEDGER.prepare(
-      `UPDATE withdrawals SET status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
-    )
-      .bind(now, withdrawalId)
-      .run()
-      .catch(() => {});
-
-    return jsonResponse(
-      { ok: false, error: "Saldo insuficiente para este retiro." },
       400
     );
   }
@@ -2630,51 +2657,56 @@ async function handleInternalTransfer(request, env) {
     typeof recipientAfterRow?.balance === "number"
       ? round4(recipientAfterRow.balance)
       : round4(amount);
-
-const tinStmt = env.DB_LEDGER.prepare(
-  `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-   VALUES (?, ?, 'transfer_in', ?, ?, ?, ?, ?)`
-).bind(
-  `TIN_${transferId}`,
-  Number(recipientId),
-  amount,
-  recipientBalAfter,
-  transferId,
-  `Transferencia recibida de ${senderLabel}`,
-  now
-);
-
-const ledgerBatch = [tinStmt];
-
-if (feeAmount > 0) {
-  ledgerBatch.push(
-    env.DB_LEDGER.prepare(
-      `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-       VALUES (?, ?, 'transfer_fee', ?, ?, ?, ?, ?)`
-    ).bind(
-      `TFEE_${transferId}`,
-      Number(senderId),
-      -feeAmount,
-      senderBalAfter,
-      transferId,
-      `Comisión casa (1%) por transferencia a ID ${recipientId}`,
-      now
-    )
+  const toutStmt = env.DB_LEDGER.prepare(
+    `INSERT OR REPLACE INTO ledger_entries
+      (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+     VALUES (?, ?, 'transfer_out', ?, ?, ?, ?, ?)`
+  ).bind(
+    reserveEntryId,
+    Number(senderId),
+    -amount,
+    senderBalAfter,
+    transferId,
+    `Transferencia enviada a ${recipientLabel}`,
+    now
   );
-}
 
-try {
-  await retryQuietly(() => env.DB_LEDGER.batch(ledgerBatch), 3, 200);
-} catch (ledgerErr) {
+  const tinStmt = env.DB_LEDGER.prepare(
+    `INSERT OR REPLACE INTO ledger_entries
+      (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+     VALUES (?, ?, 'transfer_in', ?, ?, ?, ?, ?)`
+  ).bind(
+    `TIN_${transferId}`,
+    Number(recipientId),
+    amount,
+    recipientBalAfter,
+    transferId,
+    `Transferencia recibida de ${senderLabel}`,
+    now
+  );
+
+  await retryQuietly(() => toutStmt.run(), 3, 200).catch(() => {});
   await retryQuietly(() => tinStmt.run(), 3, 200).catch(() => {});
-  await notifyAdmins(env, {
-    text:
-      `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
-      `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
-      `Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
-    parse_mode: "HTML",
-  }).catch(() => {});
-}
+
+  if (feeAmount > 0) {
+    await retryQuietly(() =>
+      env.DB_LEDGER.prepare(
+        `INSERT OR REPLACE INTO ledger_entries
+          (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+         VALUES (?, ?, 'transfer_fee', ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          `TFEE_${transferId}`,
+          Number(senderId),
+          -feeAmount,
+          senderBalAfter,
+          transferId,
+          `Comisión del (1%) por la transferencia a ID ${recipientId}`,
+          now
+        )
+        .run()
+    ).catch(() => {});
+  }
 
     if (feeAmount > 0) {
     try {
@@ -2923,7 +2955,8 @@ function getAddressFromPrivateKey(privKeyBigInt) {
 function signDigestSecp256k1(digestBytes, privKeyBigInt, chainId) {
   const privHex = privKeyBigInt.toString(16).padStart(64, "0");
   const sig = secp256k1.sign(digestBytes, privHex, { lowS: true });
-  const v = BigInt(chainId) * 2n + 35n + BigInt(sig.recovery);
+  const rec = BigInt(sig.recovery ?? 0);
+  const v = BigInt(chainId) * 2n + 35n + rec;
   return {
     r: sig.r,
     s: sig.s,
@@ -4295,7 +4328,7 @@ function renderMiniAppHtml(env) {
       gap: 8px;
     }
     .ref-link-text {
-      font-size: 9px;
+      font-size: 10px;
       font-weight: 700;
       color: skyblue;
       letter-spacing: 0.02em;
@@ -4305,7 +4338,7 @@ function renderMiniAppHtml(env) {
       text-shadow: 0 0 10px rgba(135, 206, 235, 0.25);
     }
     .epic-addr-text {
-      font-size: 12.5px;
+      font-size: 13px;
       font-weight: 800;
       letter-spacing: 0.04em;
       color: #e0f2fe;
@@ -5307,41 +5340,45 @@ function renderMiniAppHtml(env) {
                 }
               }
 
-              const trfLimEl = document.getElementById("trf-limit-24h-info");
-              if (trfLimEl) {
+              const trfLimHistEl = document.getElementById("trf-limit-24h-info");
+              if (trfLimHistEl) {
                 if (typeof data.user.remaining_transfer_24h === "number") {
-                  trfLimEl.textContent =
+                  trfLimHistEl.textContent =
                     "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
                 } else if (typeof data.user.transferred_24h === "number") {
                   const remTrfCalc = Math.max(0, 150 - Number(data.user.transferred_24h || 0));
-                  trfLimEl.textContent =
+                  trfLimHistEl.textContent =
                     "Disponible en 24 horas: " + fmtNum(remTrfCalc) + " USDT BEP20";
                 }
               }
 
-              const trfBox = document.getElementById("transfers-list");
-              const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
-              if (trfBox) {
-                if (trfs.length === 0) {
-                  trfBox.textContent = "Sin transferencias recientes.";
-                } else {
-                  trfBox.innerHTML = trfs.map(function (t) {
-                    const amtNum = Number(t.amount || 0);
-                    const isIn = t.type === "transfer_in" || amtNum > 0;
-                    const sign = isIn ? "+" : "-";
-                    const absVal = fmtNum(Math.abs(amtNum));
-                    const effectiveStatus = t.status || (t.error ? "failed" : "sent");
-                    const statusHtml = renderStatusIcon(effectiveStatus);
+               try {
+                const trfBox = document.getElementById("transfers-list");
+                const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
+                if (trfBox) {
+                  if (trfs.length === 0) {
+                    trfBox.textContent = "Sin transferencias recientes.";
+                  } else {
+                    trfBox.innerHTML = trfs.map(function (t) {
+                      const amtNum = Number(t.amount || 0);
+                      const isIn = t.type === "transfer_in" || amtNum > 0;
+                      const sign = isIn ? "+" : "-";
+                      const absVal = fmtNum(Math.abs(amtNum));
+                      const effectiveStatus = t.status || (t.error ? "failed" : "sent");
+                      const statusHtml = renderStatusIcon(effectiveStatus);
 
-                    return (
-                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                      "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
-                      (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
-                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
-                      "</div>"
-                    );
-                  }).join("");
+                      return (
+                        '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                        "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
+                        (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+                        '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
+                        "</div>"
+                      );
+                    }).join("");
+                  }
                 }
+              } catch (trfErr) {
+                console.error("Error pintando historial de transferencias:", trfErr);
               }
             }
           }
