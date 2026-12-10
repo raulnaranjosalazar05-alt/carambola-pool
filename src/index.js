@@ -332,63 +332,47 @@ export default {
               const l1CountRow = { cnt: refCounts.l1 };
               const l2CountRow = { cnt: refCounts.l2 };
 
-              let deposits = [];
-              let withdrawals = [];
-              let transfers = [];
-              let used24h = null;
-              let usedTrf24h = null;
-              let histDiag = null;
+let deposits = [];
+let withdrawals = [];
+let transfers = [];
+let used24h = null;
+let usedTrf24h = null;
 
-              if (!liteMode) {
-                const safeAll = async (sql, params) => {
-                  try {
-                    const r = await env.DB_LEDGER.prepare(sql).bind(...params).all();
-                    return { rows: Array.isArray(r?.results) ? r.results : [], err: null };
-                  } catch (e) {
-                    return { rows: [], err: e?.message || String(e) };
-                  }
-                };
+if (!liteMode) {
+  const [u24Res, t24Res, myDepositsRes, myWithdrawalsRes, myTransfersRes] =
+    await Promise.allSettled([
+      getWithdrawn24h(env.DB_LEDGER, uid, now),
+      getTransferred24h(env.DB_LEDGER, uid, now),
+      env.DB_LEDGER.prepare(
+        `SELECT deposit_id, amount, method, tx_reference, status, created_at
+         FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
+      )
+        .bind(uid)
+        .all(),
+      env.DB_LEDGER.prepare(
+        `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at
+         FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
+      )
+        .bind(uid)
+        .all(),
+      env.DB_LEDGER.prepare(
+        `SELECT entry_id, type, amount, description, created_at
+         FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in')
+         ORDER BY created_at DESC LIMIT 5`
+      )
+        .bind(uid)
+        .all(),
+    ]);
 
-                const [u24, t24, qDep, qWdr, qTrf] = await Promise.all([
-                  getWithdrawn24h(env.DB_LEDGER, uid, now).catch(() => null),
-                  getTransferred24h(env.DB_LEDGER, uid, now).catch(() => null),
-                  safeAll(
-                    `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`,
-                    [uid]
-                  ),
-                  safeAll(
-                    `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`,
-                    [uid]
-                  ),
-                  safeAll(
-                    `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`,
-                    [uid]
-                  ),
-                ]);
-
-                used24h = u24;
-                usedTrf24h = t24;
-                deposits = qDep.rows;
-                withdrawals = qWdr.rows;
-                transfers = qTrf.rows;
-
-                if (!deposits.length && !withdrawals.length && !transfers.length) {
-                  const cnt = await env.DB_LEDGER.prepare(
-                    `SELECT
-                       (SELECT COUNT(*) FROM deposits WHERE telegram_id = ?) AS d_uid,
-                       (SELECT COUNT(*) FROM withdrawals WHERE telegram_id = ?) AS w_uid,
-                       (SELECT COUNT(*) FROM ledger_entries WHERE telegram_id = ?) AS l_uid`
-                  )
-                    .bind(uid, uid, uid)
-                    .first()
-                    .catch((e) => ({ err: e?.message || String(e) }));
-                  histDiag = {
-                    uid,
-                    errs: [qDep.err, qWdr.err, qTrf.err].filter(Boolean),
-                    cnt,
-                  };
-                }
-              }
+  used24h = u24Res.status === "fulfilled" ? u24Res.value : null;
+  usedTrf24h = t24Res.status === "fulfilled" ? t24Res.value : null;
+  deposits =
+    myDepositsRes.status === "fulfilled" ? myDepositsRes.value?.results || [] : [];
+  withdrawals =
+    myWithdrawalsRes.status === "fulfilled" ? myWithdrawalsRes.value?.results || [] : [];
+  transfers =
+    myTransfersRes.status === "fulfilled" ? myTransfersRes.value?.results || [] : [];
+}
 
               const l1Earnings = round4(userRow.ref_l1_earnings);
               const l2Earnings = round4(userRow.ref_l2_earnings);
@@ -413,7 +397,6 @@ export default {
                   total_earnings: totalRefEarnings,
                 },
                 last_round_summary: formattedLastRoundSummary,
-
                 withdrawn_24h: typeof used24h === "number" ? round4(used24h) : undefined,
                 remaining_24h:
                   typeof used24h === "number"
@@ -424,12 +407,10 @@ export default {
                   typeof usedTrf24h === "number"
                     ? round4(Math.max(0, DAILY_TRANSFER_LIMIT_24H - usedTrf24h))
                     : undefined,
-
                 round_bets: myBetsRes.results || [],
                 deposits,
                 withdrawals,
                 transfers,
-                 ...(histDiag ? { _histDiag: histDiag } : {}),
               };
             }
           }
@@ -3555,13 +3536,14 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
     size: new Map(),
   };
 
-    for (const bet of bets) {
-    const amtTt = toTt(bet.amount);
-    if (optionTotals[bet.pool]) {
-      const prev = optionTotals[bet.pool].get(bet.selection) || 0;
-      optionTotals[bet.pool].set(bet.selection, round4(prev + ttToNum4(amtTt)));
-    }
+  for (const bet of bets) {
+  const amtTt = toTt(bet.amount);
+  rawVolumeTt += amtTt;
+  if (optionTotals[bet.pool]) {
+    const prev = optionTotals[bet.pool].get(bet.selection) || 0;
+    optionTotals[bet.pool].set(bet.selection, round4(prev + ttToNum4(amtTt)));
   }
+}
 
     const freshRoundRow = await env.DB_BETS.prepare(
     `SELECT winning_number, winning_color, winning_size
@@ -3614,11 +3596,7 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
     const winningItems = [];
     let targetPayoutSumTt = 0n;
 
-    for (const bet of bets) {
-      const amtTt = toTt(bet.amount);
-      rawVolumeTt += amtTt;
-      const amt = ttToNum4(amtTt);
-      
+    for (const bet of bets) { 
       const user = userMap.get(Number(bet.telegram_id)) || {
       telegram_id: Number(bet.telegram_id),
       balance: 0,
@@ -4767,11 +4745,10 @@ function renderMiniAppHtml(env) {
           if (trfAmtEl) trfAmtEl.value = "";
         }
 
-         if (target === "sec-wallet") {
-         refreshInFlight = null;
-         isRefreshing = false;
-         refreshState(false, false);
-       }
+        if (target === "sec-wallet") {
+        const shouldLoadFullWallet = Date.now() - lastFullWalletRefreshAt > 12000;
+        refreshState(!shouldLoadFullWallet, false);
+        }
       };
     });
 
@@ -5045,6 +5022,7 @@ function renderMiniAppHtml(env) {
     let settlePollAttempts = 0;
     let burstTriggeredForRoundId = null;
     let lastZeroRefreshAt = 0;
+    let lastFullWalletRefreshAt = 0;
     let recoveryPollTimer = null;
 
     function stopRecoveryPoll() {
@@ -5122,6 +5100,9 @@ function renderMiniAppHtml(env) {
           const tAfter = Date.now();
           const data = await res.json();
           if (!data.ok) return;
+          if (!lite) {
+          lastFullWalletRefreshAt = Date.now();
+          }
 
           const rttMs = Math.max(0, tAfter - tBefore);
           const midClientTime = Math.round((tBefore + tAfter) / 2);
@@ -5330,92 +5311,76 @@ function renderMiniAppHtml(env) {
               betsBox.innerHTML = items.length ? items.join("") : "Ninguna aún";
             }
 
-            if (!lite) {
-              const depBox = document.getElementById("deposits-list");
-              const wdrBox = document.getElementById("withdrawals-list");
-              const deps = data.user.deposits || [];
-              const wdrs = data.user.withdrawals || [];
+ if (!lite) {
+  lastFullWalletRefreshAt = Date.now();
+  const depBox = document.getElementById("deposits-list");
+  const wdrBox = document.getElementById("withdrawals-list");
+  const trfBox = document.getElementById("transfers-list");
+  const deps = Array.isArray(data.user.deposits) ? data.user.deposits : [];
+  const wdrs = Array.isArray(data.user.withdrawals) ? data.user.withdrawals : [];
+  const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
 
-              if (depBox) {
-                if (deps.length === 0) {
-                  depBox.textContent = "Sin depósitos recientes.";
-                } else {
-                  depBox.innerHTML = deps.map(function (d) {
-                    const fullTx = d.tx_reference ? String(d.tx_reference) : "";
-                    const statusHtml = renderStatusIcon(d.status);
-                    return (
-                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                      "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
-                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
-                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
-                      "</div>"
-                    );
-                  }).join("");
-                }
-              }
+  if (depBox) {
+    if (deps.length === 0) {
+      depBox.textContent = "Sin depósitos recientes.";
+    } else {
+      depBox.innerHTML = deps.map(function (d) {
+        const fullTx = d.tx_reference ? String(d.tx_reference) : "";
+        const statusHtml = renderStatusIcon(d.status);
+        return (
+          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+          "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
+          (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
+          "</div>"
+        );
+      }).join("");
+    }
+  }
 
-              if (wdrBox) {
-                if (wdrs.length === 0) {
-                  wdrBox.textContent = "Sin retiros recientes.";
-                } else {
-                  wdrBox.innerHTML = wdrs.map(function (w) {
-                    const fullDest = w.destination ? String(w.destination) : "";
-                    const fullTx = w.tx_hash ? String(w.tx_hash) : "";
-                    const statusHtml = renderStatusIcon(w.status);
-                    return (
-                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                      "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
-                      (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
-                      (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
-                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
-                      "</div>"
-                    );
-                  }).join("");
-                }
-              }
+  if (wdrBox) {
+    if (wdrs.length === 0) {
+      wdrBox.textContent = "Sin retiros recientes.";
+    } else {
+      wdrBox.innerHTML = wdrs.map(function (w) {
+        const fullDest = w.destination ? String(w.destination) : "";
+        const fullTx = w.tx_hash ? String(w.tx_hash) : "";
+        const statusHtml = renderStatusIcon(w.status);
+        return (
+          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+          "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
+          (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
+          (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">TX: ' + esc(fullTx) + "</div>" : "") +
+          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
+          "</div>"
+        );
+      }).join("");
+    }
+  }
 
-              const trfLimHistEl = document.getElementById("trf-limit-24h-info");
-              if (trfLimHistEl) {
-                if (typeof data.user.remaining_transfer_24h === "number") {
-                  trfLimHistEl.textContent =
-                    "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
-                } else if (typeof data.user.transferred_24h === "number") {
-                  const remTrfCalc = Math.max(0, 150 - Number(data.user.transferred_24h || 0));
-                  trfLimHistEl.textContent =
-                    "Disponible en 24 horas: " + fmtNum(remTrfCalc) + " USDT BEP20";
-                }
-              }
+  if (trfBox) {
+    if (trfs.length === 0) {
+      trfBox.textContent = "Sin transferencias recientes.";
+    } else {
+      trfBox.innerHTML = trfs.map(function (t) {
+        const amtNum = Number(t.amount || 0);
+        const isIn = t.type === "transfer_in" || amtNum > 0;
+        const sign = isIn ? "+" : "-";
+        const absVal = fmtNum(Math.abs(amtNum));
+        const effectiveStatus = t.status || (t.error ? "failed" : "sent");
+        const statusHtml = renderStatusIcon(effectiveStatus);
 
-               try {
-                const trfBox = document.getElementById("transfers-list");
-                const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
-                if (trfBox) {
-                  if (trfs.length === 0) {
-                    trfBox.textContent = "Sin transferencias recientes.";
-                  } else {
-                    trfBox.innerHTML = trfs.map(function (t) {
-                      const amtNum = Number(t.amount || 0);
-                      const isIn = t.type === "transfer_in" || amtNum > 0;
-                      const sign = isIn ? "+" : "-";
-                      const absVal = fmtNum(Math.abs(amtNum));
-                      const effectiveStatus = t.status || (t.error ? "failed" : "sent");
-                      const statusHtml = renderStatusIcon(effectiveStatus);
-
-                      return (
-                        '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-                        "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
-                        (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
-                        '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
-                        "</div>"
-                      );
-                    }).join("");
-                  }
-                }
-              } catch (trfErr) {
-                console.error("Error pintando historial de transferencias:", trfErr);
-              }
-            }
-          }
+        return (
+          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+          "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
+          (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
+          "</div>"
+        );
+      }).join("");
+    }
+  }
+}
 
           updateClock();
         } catch (e) {
