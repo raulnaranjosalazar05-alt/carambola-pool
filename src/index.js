@@ -5331,74 +5331,97 @@ function renderMiniAppHtml(env) {
             }
 
 if (!lite) {
-  var depBox = document.getElementById("deposits-list");
-  var wdrBox = document.getElementById("withdrawals-list");
-  var trfBox = document.getElementById("transfers-list");
-  var deps = Array.isArray(data.user.deposits) ? data.user.deposits : [];
-  var wdrs = Array.isArray(data.user.withdrawals) ? data.user.withdrawals : [];
-  var trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
+  try {
+    var depBox = document.getElementById("deposits-list");
+    var deps = Array.isArray(data.user && data.user.deposits) ? data.user.deposits : [];
+    if (depBox) {
+      if (deps.length === 0) {
+        depBox.textContent = "Sin depósitos recientes.";
+      } else {
+        depBox.innerHTML = deps.map(function (d) {
+          if (!d) return "";
+          var fullTx = d.tx_reference ? String(d.tx_reference) : "";
+          var statusHtml = renderStatusIcon(d.status);
+          return (
+            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+            "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
+            (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
+            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
+            "</div>"
+          );
+        }).join("");
+      }
+    }
+  } catch (depErr) {
+    console.error("Error pintando historial de depósitos:", depErr);
+  }
 
-  if (depBox) {
-    if (deps.length === 0) {
-      depBox.textContent = "Sin depósitos recientes.";
-    } else {
-      depBox.innerHTML = deps.map(function (d) {
-        if (!d) return "";
-        var fullTx = d.tx_reference ? String(d.tx_reference) : "";
-        var statusHtml = renderStatusIcon(d.status);
-        return (
-          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-          "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
-          (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
-          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
-          "</div>"
-        );
-      }).join("");
+  try {
+    var wdrBox = document.getElementById("withdrawals-list");
+    var wdrs = Array.isArray(data.user && data.user.withdrawals) ? data.user.withdrawals : [];
+    if (wdrBox) {
+      if (wdrs.length === 0) {
+        wdrBox.textContent = "Sin retiros recientes.";
+      } else {
+        wdrBox.innerHTML = wdrs.map(function (w) {
+          if (!w) return "";
+          var fullDest = w.destination ? String(w.destination) : "";
+          var fullTx = w.tx_hash ? String(w.tx_hash) : "";
+          var statusHtml = renderStatusIcon(w.status);
+          return (
+            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+            "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
+            (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
+            (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
+            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
+            "</div>"
+          );
+        }).join("");
+      }
+    }
+  } catch (wdrErr) {
+    console.error("Error pintando historial de retiros:", wdrErr);
+  }
+
+  var trfLimHistEl = document.getElementById("trf-limit-24h-info");
+  if (trfLimHistEl) {
+    if (typeof data.user.remaining_transfer_24h === "number") {
+      trfLimHistEl.textContent =
+        "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
+    } else if (typeof data.user.transferred_24h === "number") {
+      var remTrfCalc = Math.max(0, 150 - Number(data.user.transferred_24h || 0));
+      trfLimHistEl.textContent =
+        "Disponible en 24 horas: " + fmtNum(remTrfCalc) + " USDT BEP20";
     }
   }
 
-  if (wdrBox) {
-    if (wdrs.length === 0) {
-      wdrBox.textContent = "Sin retiros recientes.";
-    } else {
-      wdrBox.innerHTML = wdrs.map(function (w) {
-        if (!w) return "";
-        var fullDest = w.destination ? String(w.destination) : "";
-        var fullTx = w.tx_hash ? String(w.tx_hash) : "";
-        var statusHtml = renderStatusIcon(w.status);
-        return (
-          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-          "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
-          (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
-          (fullTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullTx) + "</div>" : "") +
-          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
-          "</div>"
-        );
-      }).join("");
+  try {
+    var trfBox = document.getElementById("transfers-list");
+    var trfs = Array.isArray(data.user && data.user.transfers) ? data.user.transfers : [];
+    if (trfBox) {
+      if (trfs.length === 0) {
+        trfBox.textContent = "Sin transferencias recientes.";
+      } else {
+        trfBox.innerHTML = trfs.map(function (t) {
+          if (!t) return "";
+          var amtNum = Number(t.amount || 0);
+          var isIn = t.type === "transfer_in" || amtNum > 0;
+          var sign = isIn ? "+" : "-";
+          var absVal = fmtNum(Math.abs(amtNum));
+          var effectiveStatus = t.status || (t.error ? "failed" : "sent");
+          var statusHtml = renderStatusIcon(effectiveStatus);
+          return (
+            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+            "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
+            (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
+            "</div>"
+          );
+        }).join("");
+      }
     }
-  }
-
-  if (trfBox) {
-    if (trfs.length === 0) {
-      trfBox.textContent = "Sin transferencias recientes.";
-    } else {
-      trfBox.innerHTML = trfs.map(function (t) {
-        if (!t) return "";
-        var amtNum = Number(t.amount || 0);
-        var isIn = t.type === "transfer_in" || amtNum > 0;
-        var sign = isIn ? "+" : "-";
-        var absVal = fmtNum(Math.abs(amtNum));
-        var effectiveStatus = t.status || (t.error ? "failed" : "sent");
-        var statusHtml = renderStatusIcon(effectiveStatus);
-        return (
-          '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-          "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
-          (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
-          '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
-          "</div>"
-        );
-      }).join("");
-    }
+  } catch (trfErr) {
+    console.error("Error pintando historial de transferencias:", trfErr);
   }
 }
 
@@ -5599,4 +5622,4 @@ if (!lite) {
   </script>
 </body>
 </html>`;
-      }
+}
