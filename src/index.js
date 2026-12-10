@@ -337,35 +337,57 @@ export default {
               let transfers = [];
               let used24h = null;
               let usedTrf24h = null;
+              let histDiag = null;
 
               if (!liteMode) {
-                const [u24, t24, myDeposits, myWithdrawals, myTransfers] = await Promise.all([
+                const safeAll = async (sql, params) => {
+                  try {
+                    const r = await env.DB_LEDGER.prepare(sql).bind(...params).all();
+                    return { rows: Array.isArray(r?.results) ? r.results : [], err: null };
+                  } catch (e) {
+                    return { rows: [], err: e?.message || String(e) };
+                  }
+                };
+
+                const [u24, t24, qDep, qWdr, qTrf] = await Promise.all([
                   getWithdrawn24h(env.DB_LEDGER, uid, now).catch(() => null),
                   getTransferred24h(env.DB_LEDGER, uid, now).catch(() => null),
-                  env.DB_LEDGER.prepare(
-                    `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
-                  )
-                    .bind(uid)
-                    .all()
-                    .catch(() => ({ results: [] })),
-                  env.DB_LEDGER.prepare(
-                    `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
-                  )
-                    .bind(uid)
-                    .all()
-                    .catch(() => ({ results: [] })),
-                  env.DB_LEDGER.prepare(
-                    `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
-                  )
-                    .bind(uid)
-                    .all()
-                    .catch(() => ({ results: [] })),
+                  safeAll(
+                    `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`,
+                    [uid]
+                  ),
+                  safeAll(
+                    `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`,
+                    [uid]
+                  ),
+                  safeAll(
+                    `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`,
+                    [uid]
+                  ),
                 ]);
+
                 used24h = u24;
                 usedTrf24h = t24;
-                deposits = Array.isArray(myDeposits?.results) ? myDeposits.results : [];
-                withdrawals = Array.isArray(myWithdrawals?.results) ? myWithdrawals.results : [];
-                transfers = Array.isArray(myTransfers?.results) ? myTransfers.results : [];
+                deposits = qDep.rows;
+                withdrawals = qWdr.rows;
+                transfers = qTrf.rows;
+
+                if (!deposits.length && !withdrawals.length && !transfers.length) {
+                  const cnt = await env.DB_LEDGER.prepare(
+                    `SELECT
+                       (SELECT COUNT(*) FROM deposits WHERE telegram_id = ?) AS d_uid,
+                       (SELECT COUNT(*) FROM withdrawals WHERE telegram_id = ?) AS w_uid,
+                       (SELECT COUNT(*) FROM ledger_entries WHERE telegram_id = ?) AS l_uid`
+                  )
+                    .bind(uid, uid, uid)
+                    .first()
+                    .catch((e) => ({ err: e?.message || String(e) }));
+                  histDiag = {
+                    uid,
+                    errs: [qDep.err, qWdr.err, qTrf.err].filter(Boolean),
+                    cnt,
+                  };
+                }
               }
 
               const l1Earnings = round4(userRow.ref_l1_earnings);
@@ -407,6 +429,7 @@ export default {
                 deposits,
                 withdrawals,
                 transfers,
+                 ...(histDiag ? { _histDiag: histDiag } : {}),
               };
             }
           }
@@ -5081,11 +5104,21 @@ function renderMiniAppHtml(env) {
       refreshInFlight = (async () => {
         isRefreshing = true;
         try {
+          
           const tBefore = Date.now();
           const currentInitData = getFreshInitData();
           const headers = currentInitData ? { "X-Telegram-Init-Data": currentInitData } : {};
           const endpoint = lite ? "/api/state?lite=1" : "/api/state";
-          const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
+
+          const ctrl = new AbortController();
+          const abortTimer = setTimeout(function () { ctrl.abort(); }, 8000);
+          let res;
+          try {
+            res = await fetch(endpoint, { headers: headers, cache: "no-store", signal: ctrl.signal });
+          } finally {
+            clearTimeout(abortTimer);
+          }
+
           const tAfter = Date.now();
           const data = await res.json();
           if (!data.ok) return;
