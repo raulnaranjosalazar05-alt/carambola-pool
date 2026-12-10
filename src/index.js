@@ -340,31 +340,32 @@ export default {
 
               if (!liteMode) {
                 const [u24, t24, myDeposits, myWithdrawals, myTransfers] = await Promise.all([
-                  getWithdrawn24h(env.DB_LEDGER, uid, now),
-                  getTransferred24h(env.DB_LEDGER, uid, now),
+                  getWithdrawn24h(env.DB_LEDGER, uid, now).catch(() => null),
+                  getTransferred24h(env.DB_LEDGER, uid, now).catch(() => null),
                   env.DB_LEDGER.prepare(
                     `SELECT deposit_id, amount, method, tx_reference, status, created_at FROM deposits WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
                   )
                     .bind(uid)
-                    .all(),
+                    .all()
+                    .catch(() => ({ results: [] })),
                   env.DB_LEDGER.prepare(
                     `SELECT withdrawal_id, amount, method, destination, tx_hash, status, created_at FROM withdrawals WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
                   )
                     .bind(uid)
-                    .all(),
-                    
+                    .all()
+                    .catch(() => ({ results: [] })),
                   env.DB_LEDGER.prepare(
-                 `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
-                 )
-                .bind(uid)
-                .all(),
-
+                    `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
+                  )
+                    .bind(uid)
+                    .all()
+                    .catch(() => ({ results: [] })),
                 ]);
                 used24h = u24;
                 usedTrf24h = t24;
-                deposits = myDeposits.results || [];
-                withdrawals = myWithdrawals.results || [];
-                transfers = myTransfers.results || [];
+                deposits = Array.isArray(myDeposits?.results) ? myDeposits.results : [];
+                withdrawals = Array.isArray(myWithdrawals?.results) ? myWithdrawals.results : [];
+                transfers = Array.isArray(myTransfers?.results) ? myTransfers.results : [];
               }
 
               const l1Earnings = round4(userRow.ref_l1_earnings);
