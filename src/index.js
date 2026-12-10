@@ -5311,20 +5311,21 @@ function renderMiniAppHtml(env) {
               betsBox.innerHTML = items.length ? items.join("") : "Ninguna aún";
             }
 
- if (!lite) {
+if (!lite) {
   lastFullWalletRefreshAt = Date.now();
   const depBox = document.getElementById("deposits-list");
   const wdrBox = document.getElementById("withdrawals-list");
   const trfBox = document.getElementById("transfers-list");
-  const deps = Array.isArray(data.user.deposits) ? data.user.deposits : [];
-  const wdrs = Array.isArray(data.user.withdrawals) ? data.user.withdrawals : [];
-  const trfs = Array.isArray(data.user.transfers) ? data.user.transfers : [];
+  const deps = Array.isArray(data.user && data.user.deposits) ? data.user.deposits : [];
+  const wdrs = Array.isArray(data.user && data.user.withdrawals) ? data.user.withdrawals : [];
+  const trfs = Array.isArray(data.user && data.user.transfers) ? data.user.transfers : [];
 
   if (depBox) {
     if (deps.length === 0) {
       depBox.textContent = "Sin depósitos recientes.";
     } else {
       depBox.innerHTML = deps.map(function (d) {
+        if (!d) return "";
         const fullTx = d.tx_reference ? String(d.tx_reference) : "";
         const statusHtml = renderStatusIcon(d.status);
         return (
@@ -5343,6 +5344,7 @@ function renderMiniAppHtml(env) {
       wdrBox.textContent = "Sin retiros recientes.";
     } else {
       wdrBox.innerHTML = wdrs.map(function (w) {
+        if (!w) return "";
         const fullDest = w.destination ? String(w.destination) : "";
         const fullTx = w.tx_hash ? String(w.tx_hash) : "";
         const statusHtml = renderStatusIcon(w.status);
@@ -5363,6 +5365,7 @@ function renderMiniAppHtml(env) {
       trfBox.textContent = "Sin transferencias recientes.";
     } else {
       trfBox.innerHTML = trfs.map(function (t) {
+        if (!t) return "";
         const amtNum = Number(t.amount || 0);
         const isIn = t.type === "transfer_in" || amtNum > 0;
         const sign = isIn ? "+" : "-";
@@ -5566,16 +5569,17 @@ function renderMiniAppHtml(env) {
       }
     };
 
-    renderOptions();
-    refreshState(true, false);
-    setInterval(updateClock, 250);
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(function () { refreshState(true, true); }, 40000);
-    document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) {
-        refreshState(true, true);
-      }
-    });
+renderOptions();
+updateClock();
+refreshState(true, false);
+setInterval(updateClock, 250);
+if (pollTimer) clearInterval(pollTimer);
+pollTimer = setInterval(function () { refreshState(true, true); }, 40000);
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) {
+    refreshState(true, true);
+  }
+});
   </script>
 </body>
 </html>`;
