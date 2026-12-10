@@ -215,7 +215,7 @@ export default {
         if (initDataHeader && env.BOT_TOKEN) {
           const verified = await verifyTelegramInitData(initDataHeader, env.BOT_TOKEN);
           if (verified?.user?.id) {
-            const uid = verified.user.id;
+            const uid = Number(verified.user.id);
             const lastSettledRound = await getCachedUserMeta(
               "last_settled_round",
               400,
@@ -352,11 +352,13 @@ export default {
                   )
                     .bind(uid)
                     .all(),
+                    
                   env.DB_LEDGER.prepare(
-                    `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
-                  )
-                    .bind(uid)
-                    .all(),
+                 `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
+                 )
+                .bind(uid)
+                .all(),
+
                 ]);
                 used24h = u24;
                 usedTrf24h = t24;
@@ -2629,49 +2631,50 @@ async function handleInternalTransfer(request, env) {
       ? round4(recipientAfterRow.balance)
       : round4(amount);
 
-  const ledgerBatch = [
+const tinStmt = env.DB_LEDGER.prepare(
+  `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
+   VALUES (?, ?, 'transfer_in', ?, ?, ?, ?, ?)`
+).bind(
+  `TIN_${transferId}`,
+  Number(recipientId),
+  amount,
+  recipientBalAfter,
+  transferId,
+  `Transferencia recibida de ${senderLabel}`,
+  now
+);
+
+const ledgerBatch = [tinStmt];
+
+if (feeAmount > 0) {
+  ledgerBatch.push(
     env.DB_LEDGER.prepare(
       `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-       VALUES (?, ?, 'transfer_in', ?, ?, ?, ?, ?)`
+       VALUES (?, ?, 'transfer_fee', ?, ?, ?, ?, ?)`
     ).bind(
-      `TIN_${transferId}`,
-      recipientId,
-      amount,
-      recipientBalAfter,
+      `TFEE_${transferId}`,
+      Number(senderId),
+      -feeAmount,
+      senderBalAfter,
       transferId,
-      `Transferencia recibida de ${senderLabel}`,
+      `Comisión casa (1%) por transferencia a ID ${recipientId}`,
       now
-    ),
-  ];
+    )
+  );
+}
 
-  if (feeAmount > 0) {
-    ledgerBatch.push(
-      env.DB_LEDGER.prepare(
-        `INSERT OR IGNORE INTO ledger_entries (entry_id, telegram_id, type, amount, balance_after, reference_id, description, created_at)
-         VALUES (?, ?, 'transfer_fee', ?, ?, ?, ?, ?)`
-      ).bind(
-        `TFEE_${transferId}`,
-        senderId,
-        -feeAmount,
-        senderBalAfter,
-        transferId,
-        `Comisión casa (1%) por transferencia a ID ${recipientId}`,
-        now
-      )
-    );
-  }
-
-    try {
-    await retryQuietly(() => env.DB_LEDGER.batch(ledgerBatch), 3, 200);
-  } catch (ledgerErr) {
-    await notifyAdmins(env, {
-      text:
-        `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
-        `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
-        `Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
-      parse_mode: "HTML",
-    }).catch(() => {});
-  }
+try {
+  await retryQuietly(() => env.DB_LEDGER.batch(ledgerBatch), 3, 200);
+} catch (ledgerErr) {
+  await retryQuietly(() => tinStmt.run(), 3, 200).catch(() => {});
+  await notifyAdmins(env, {
+    text:
+      `⚠️ <b>Transferencia acreditada con asiento pendiente en ledger</b> <code>${escapeHtml(transferId)}</code>\n` +
+      `De: <code>${escapeHtml(String(senderId))}</code> → Para: <code>${escapeHtml(String(recipientId))}</code> · Monto: <b>${amount.toFixed(4)}</b>\n` +
+      `Error: <code>${escapeHtml(ledgerErr?.message || "error D1")}</code>`,
+    parse_mode: "HTML",
+  }).catch(() => {});
+}
 
     if (feeAmount > 0) {
     try {
@@ -4708,10 +4711,10 @@ function renderMiniAppHtml(env) {
         }
 
          if (target === "sec-wallet") {
-          refreshInFlight = null;
-          isRefreshing = false;
-          refreshState(false, false);
-        }
+         refreshInFlight = null;
+         isRefreshing = false;
+         refreshState(false, false);
+       }
       };
     });
 
