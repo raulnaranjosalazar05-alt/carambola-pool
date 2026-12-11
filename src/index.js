@@ -4581,7 +4581,7 @@ function renderMiniAppHtml(env) {
     function getFreshInitData() {
       return (tg && tg.initData) || (typeof initData === "string" ? initData : "") || "";
     }
-    const BOT_USER = ${safeBotJson};
+    const BOT_USER = "CarambolaPool_bot";
     if (tg) { tg.ready(); tg.expand(); }
 
     const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
@@ -4601,7 +4601,7 @@ function renderMiniAppHtml(env) {
       return "https://t.me/" + clean;
     }
 
-    const RAW_CHANNEL = ${safeChannelJson};
+    const RAW_CHANNEL = "@CarambolaPool_Oficial";
     const channelLinkEl = document.getElementById("channel-link");
     if (channelLinkEl) {
       const chUrl = normalizeTgUrl(RAW_CHANNEL);
@@ -4614,7 +4614,7 @@ function renderMiniAppHtml(env) {
       }
     }
 
-    const RAW_CHAT = ${safeChatJson};
+    const RAW_CHAT = "@CarambolaPool_Chat";
     const chatLinkEl = document.getElementById("chat-link");
     if (chatLinkEl) {
       const ctUrl = normalizeTgUrl(RAW_CHAT);
