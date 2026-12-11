@@ -4748,8 +4748,7 @@ function renderMiniAppHtml(env) {
     let settlePollTimer = null;
     let settlePollAttempts = 0;
     let burstTriggeredForRoundId = null;
-    let lastZeroRefreshAt = 0;
-    let recoveryPollTimer = null;
+    let hasActiveRoundBets = false;
     let lastFullWalletRefreshAt = 0;
 
     document.querySelectorAll(".nav-btn[data-sec]").forEach(function (btn) {
@@ -4779,8 +4778,6 @@ function renderMiniAppHtml(env) {
 
         if (target === "sec-wallet") {
           const shouldLoadFullWallet = Date.now() - lastFullWalletRefreshAt > 12000;
-          refreshInFlight = null;
-          isRefreshing = false;
           refreshState(!shouldLoadFullWallet, false);
         }
       };
@@ -5049,48 +5046,28 @@ function renderMiniAppHtml(env) {
       );
     };
 
-    function stopRecoveryPoll() {
-      if (recoveryPollTimer) {
-        clearInterval(recoveryPollTimer);
-        recoveryPollTimer = null;
-      }
-    }
-
-    function startRecoveryPoll() {
-      if (recoveryPollTimer) return;
-      recoveryPollTimer = setInterval(function () {
-        if (typeof document !== "undefined" && document.hidden) return;
-        if (!isRefreshing && !refreshInFlight) {
-          refreshState(true, true);
-        }
-      }, 1500);
-    }
-
     function stopSettleBurst() {
       if (settlePollTimer) {
         clearInterval(settlePollTimer);
         settlePollTimer = null;
       }
       settlePollAttempts = 0;
-      stopRecoveryPoll();
     }
 
     function startSettleBurst(roundId) {
-      if (settlePollTimer || recoveryPollTimer) return;
+      if (settlePollTimer) return;
       if (roundId && burstTriggeredForRoundId === roundId) return;
       burstTriggeredForRoundId = roundId || null;
       settlePollAttempts = 0;
 
-      const baseMs = 250;
-      const maxAttempts = 80;
+      const baseMs = hasActiveRoundBets ? 500 : 800;
+      const maxAttempts = hasActiveRoundBets ? 24 : 14;
 
       settlePollTimer = setInterval(function () {
         if (typeof document !== "undefined" && document.hidden) return;
         settlePollAttempts += 1;
         if (settlePollAttempts > maxAttempts) {
-          clearInterval(settlePollTimer);
-          settlePollTimer = null;
-          startRecoveryPoll();
+          stopSettleBurst();
           return;
         }
         if (!isRefreshing && !refreshInFlight) {
@@ -5110,16 +5087,7 @@ function renderMiniAppHtml(env) {
           const currentInitData = getFreshInitData();
           const headers = currentInitData ? { "X-Telegram-Init-Data": currentInitData } : {};
           const endpoint = lite ? "/api/state?lite=1" : "/api/state";
-
-          const ctrl = new AbortController();
-          const abortTimer = setTimeout(function () { ctrl.abort(); }, 8000);
-          let res;
-          try {
-            res = await fetch(endpoint, { headers: headers, cache: "no-store", signal: ctrl.signal });
-          } finally {
-            clearTimeout(abortTimer);
-          }
-
+          const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
           const tAfter = Date.now();
           const data = await res.json();
           if (!data.ok) return;
@@ -5144,18 +5112,6 @@ function renderMiniAppHtml(env) {
           }
           if (roundData && typeof roundData.round_number !== "undefined") {
             lastKnownRoundNumber = roundData.round_number;
-          }
-          if (
-            prevRoundNum !== null &&
-            roundData &&
-            typeof roundData.round_number !== "undefined" &&
-            prevRoundNum !== roundData.round_number
-          ) {
-            setTimeout(function () {
-              if (!isRefreshing && !refreshInFlight) {
-                refreshState(true, true);
-              }
-            }, 500);
           }
 
           renderOptions();
@@ -5199,16 +5155,6 @@ function renderMiniAppHtml(env) {
           }
 
           if (data.user) {
-            const tgUserEl = document.getElementById("tg-user");
-            if (tgUserEl && data.user.telegram_id) {
-              const namePart = (u && u.first_name) ? u.first_name + " " : "";
-              tgUserEl.textContent = "👤 Jugador: " + namePart + "(🆔️ " + data.user.telegram_id + ")";
-            }
-            const refLinkEl = document.getElementById("ref-link-text");
-            if (refLinkEl && data.user.telegram_id && BOT_USER) {
-              refLinkEl.textContent = "https://t.me/" + BOT_USER + "?start=ref_" + data.user.telegram_id;
-            }
-
             const balEl = document.getElementById("balance-view");
             if (balEl) {
               balEl.textContent = "Saldo: " + fmtNum(data.user.balance) + " USDT";
@@ -5254,6 +5200,7 @@ function renderMiniAppHtml(env) {
               activeBannerSummary = null;
             }
             renderTopGainBanner();
+
             const prevBox = document.getElementById("prev-round-history");
             if (prevBox) {
               const prevBets = Array.isArray(lrs?.prev_bets) ? lrs.prev_bets : [];
@@ -5308,6 +5255,7 @@ function renderMiniAppHtml(env) {
             }
 
             const betsBox = document.getElementById("my-bets");
+            hasActiveRoundBets = Array.isArray(data.user.round_bets) && data.user.round_bets.length > 0;
             if (!data.user.round_bets || data.user.round_bets.length === 0) {
               betsBox.textContent = "Ninguna aún";
             } else {
@@ -5446,11 +5394,6 @@ function renderMiniAppHtml(env) {
         secsLeft = 0;
         isLocked = true;
         startSettleBurst(roundData.round_id);
-        const nowMs = Date.now();
-        if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 250) {
-          lastZeroRefreshAt = nowMs;
-          refreshState(true, true);
-        }
       }
 
       document.getElementById("round-info").textContent =
@@ -5587,8 +5530,6 @@ function renderMiniAppHtml(env) {
 
         document.getElementById("trf-recipient").value = "";
         document.getElementById("trf-amount").value = "";
-        refreshInFlight = null;
-        isRefreshing = false;
         await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5000);
@@ -5605,7 +5546,7 @@ function renderMiniAppHtml(env) {
         refreshState(true, true);
       }
     });
- </script>
+</script>
 </body>
 </html>`;
 }
