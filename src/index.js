@@ -4693,7 +4693,7 @@ function renderMiniAppHtml(env) {
         }
 
         if (target === "sec-wallet") {
-        loadWalletHistory(); // 👈 Llamamos a la función independiente
+        loadWalletHistory(); 
         }
       };
     });
@@ -5272,22 +5272,22 @@ function renderMiniAppHtml(env) {
     cache: "no-store"
   });
   
-  if (!res.ok) {
-    throw new Error("Servidor HTTP " + res.status);
-  }
-  
   const data = await res.json();
   
-    if (!data.ok || !data.user) {
-      depBox.textContent = "Sesión inválida. Reabre la app.";
-      wdrBox.textContent = "Sesión inválida. Reabre la app.";
-      trfBox.textContent = "Sesión inválida. Reabre la app.";
-      return;
-    }
+    if (!res.ok || !data.ok) {
+    throw new Error(data.error || "Error HTTP " + res.status);
+  }
+  
+  if (!data.user) {
+    depBox.textContent = "Sesión inválida. Reabre la app.";
+    wdrBox.textContent = "Sesión inválida. Reabre la app.";
+    trfBox.textContent = "Sesión inválida. Reabre la app.";
+    return;
+  }
 
-    const deps = data.user.deposits || [];
-    const wdrs = data.user.withdrawals || [];
-    const trfs = data.user.transfers || [];
+  const deps = data.user.deposits || [];
+  const wdrs = data.user.withdrawals || [];
+  const trfs = data.user.transfers || [];
 
     if (deps.length === 0) {
       depBox.textContent = "Sin depósitos recientes.";
@@ -5513,4 +5513,4 @@ function renderMiniAppHtml(env) {
   </script>
 </body>
 </html>`;
-  }
+}
