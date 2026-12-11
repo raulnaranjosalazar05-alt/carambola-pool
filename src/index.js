@@ -5123,10 +5123,9 @@ function renderMiniAppHtml(env) {
         });
         if (!res.ok) return;
         const data = await res.json();
-        if (!data || !data.ok) return;
+        if (!data || data.ok === false) return;
         renderWalletHistory(data.history || data.user || data);
       } catch (e) {
-        // Aislado: nunca bloquea ni congela la app si falla o tarda el historial
       } finally {
         walletHistoryInFlight = false;
       }
@@ -5493,8 +5492,7 @@ function renderMiniAppHtml(env) {
           4500
         );
         document.getElementById("dep-ref").value = "";
-        await refreshState(true, false);
-        loadWalletHistory();
+        await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5500);
       }
@@ -5523,8 +5521,7 @@ function renderMiniAppHtml(env) {
         );
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
-        await refreshState(true, false);
-        loadWalletHistory();
+        await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5500);
       }
@@ -5558,8 +5555,7 @@ function renderMiniAppHtml(env) {
 
         document.getElementById("trf-recipient").value = "";
         document.getElementById("trf-amount").value = "";
-        await refreshState(true, false);
-        loadWalletHistory();
+        await refreshState(false, false);
       } catch (e) {
         setWalletFeedback("Conexión interrumpida. Inténtalo de nuevo.", "#fca5a5", 5000);
       }
