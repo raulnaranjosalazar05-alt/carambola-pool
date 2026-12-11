@@ -4698,9 +4698,13 @@ function renderMiniAppHtml(env) {
           if (trfAmtEl) trfAmtEl.value = "";
         }
 
-        if (target === "sec-wallet") {
-          refreshState(false, false);
+       if (target === "sec-wallet") {
+       if (isRefreshing) {
+       setTimeout(function() { refreshState(false, false); }, 500);
+      } else {
+       refreshState(false, false);
         }
+       }
       };
     });
 
@@ -5028,7 +5032,6 @@ function renderMiniAppHtml(env) {
 
     async function refreshState(lite = true, silent = false) {
       if (silent && typeof document !== "undefined" && document.hidden) return;
-      if (refreshInFlight) return refreshInFlight;
 
       refreshInFlight = (async () => {
         isRefreshing = true;
@@ -5503,7 +5506,7 @@ function renderMiniAppHtml(env) {
     };
 
     renderOptions();
-    refreshState(true, false);
+    refreshState(false, false);
     setInterval(updateClock, 250);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function () { refreshState(true, true); }, 40000);
