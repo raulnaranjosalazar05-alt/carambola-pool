@@ -138,6 +138,7 @@ export default {
     }
 
       if (request.method === "GET" && url.pathname === "/api/state") {
+      try {
         const now = Date.now();
         let round = await getActiveRound(env.DB_BETS);
         if (!round) {
@@ -419,15 +420,18 @@ export default {
           round_number: formatDisplayRoundNumber(r.round_number),
         }));
 
-        return jsonResponse({
-          ok: true,
-          server_time: now,
-          round: displayRound,
-          pool_totals: poolTotals,
-          recent: formattedRecent,
-          user: userState,
-        });
-      }
+    return jsonResponse({
+    ok: true,
+    server_time: now,
+    round: displayRound,
+    pool_totals: poolTotals,
+    recent: formattedRecent,
+    user: userState,
+  });
+  } catch (err) { 
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}
 
     if (request.method === "POST" && url.pathname === "/api/bet") {
       return await handlePlaceBet(request, env, ctx);
@@ -5509,4 +5513,4 @@ function renderMiniAppHtml(env) {
   </script>
 </body>
 </html>`;
-}
+  }
