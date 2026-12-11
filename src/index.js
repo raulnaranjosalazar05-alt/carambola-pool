@@ -429,7 +429,7 @@ export default {
                 deposits,
                 withdrawals,
                 transfers,
-                ...(histDiag ? { _histDiag: histDiag } : {}),
+                 ...(histDiag ? { _histDiag: histDiag } : {}),
               };
             }
           }
@@ -1619,7 +1619,7 @@ async function handleAutoDeposit(request, env) {
     .bind(txHash)
     .first();
   if (existingTx) {
-    return jsonResponse({ ok: false, error: "Este txHash ya fue acreditado anteriormente." }, 409);
+    return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
   }
 
   const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
@@ -1676,7 +1676,7 @@ async function handleAutoDeposit(request, env) {
     .run();
 
   if ((insRes?.meta?.changes ?? 0) === 0) {
-    return jsonResponse({ ok: false, error: "Este txHash ya fue acreditado anteriormente." }, 409);
+    return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
   }
 
   const tgFirstName = sanitizeDisplayName(verified?.user?.first_name || "Jugador");
@@ -4352,7 +4352,7 @@ function renderMiniAppHtml(env) {
       gap: 8px;
     }
     .ref-link-text {
-      font-size: 8px;
+      font-size: 10px;
       font-weight: 700;
       color: skyblue;
       letter-spacing: 0.02em;
@@ -4665,7 +4665,7 @@ function renderMiniAppHtml(env) {
     function normalizeTgUrl(raw) {
       let clean = String(raw || "").trim();
       if (!clean) return "";
-      if (/^https?:\\/\\//i.test(clean)) return clean;
+      if (/^https?:\/\//i.test(clean)) return clean;
       if (clean.startsWith("@")) clean = clean.slice(1);
       if (!clean || !isNaN(Number(clean))) return "";
       return "https://t.me/" + clean;
@@ -4675,7 +4675,7 @@ function renderMiniAppHtml(env) {
     const channelLinkEl = document.getElementById("channel-link");
     if (channelLinkEl) {
       const chUrl = normalizeTgUrl(RAW_CHANNEL);
-      const chLabel = chUrl.replace(/^https?:\\/\\/t\\.me\\//i, "").replace(/^@/, "");
+      const chLabel = chUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
       if (chUrl && chLabel) {
         channelLinkEl.href = chUrl;
         channelLinkEl.textContent = "🌐 @" + chLabel;
@@ -4688,7 +4688,7 @@ function renderMiniAppHtml(env) {
     const chatLinkEl = document.getElementById("chat-link");
     if (chatLinkEl) {
       const ctUrl = normalizeTgUrl(RAW_CHAT);
-      const ctLabel = ctUrl.replace(/^https?:\\/\\/t\\.me\\//i, "").replace(/^@/, "");
+      const ctLabel = ctUrl.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "");
       if (ctUrl && ctLabel) {
         chatLinkEl.href = ctUrl;
         chatLinkEl.textContent = "💬 @" + ctLabel;
@@ -4742,6 +4742,16 @@ function renderMiniAppHtml(env) {
       setTimedText("ref-feedback", "ref", msg, color, autoClearMs);
     }
 
+    let hasServerOffsetSample = false;
+    let lastKnownRoundNumber = null;
+    let lastTopResultRound = null;
+    let settlePollTimer = null;
+    let settlePollAttempts = 0;
+    let burstTriggeredForRoundId = null;
+    let lastZeroRefreshAt = 0;
+    let recoveryPollTimer = null;
+    let lastFullWalletRefreshAt = 0;
+
     document.querySelectorAll(".nav-btn[data-sec]").forEach(function (btn) {
       btn.onclick = function () {
         document.querySelectorAll(".nav-btn[data-sec]").forEach(function (b) { b.classList.remove("active"); });
@@ -4767,11 +4777,12 @@ function renderMiniAppHtml(env) {
           if (trfAmtEl) trfAmtEl.value = "";
         }
 
-         if (target === "sec-wallet") {
-         refreshInFlight = null;
-         isRefreshing = false;
-         refreshState(false, false);
-       }
+        if (target === "sec-wallet") {
+          const shouldLoadFullWallet = Date.now() - lastFullWalletRefreshAt > 12000;
+          refreshInFlight = null;
+          isRefreshing = false;
+          refreshState(!shouldLoadFullWallet, false);
+        }
       };
     });
 
@@ -5038,15 +5049,6 @@ function renderMiniAppHtml(env) {
       );
     };
 
-    let hasServerOffsetSample = false;
-    let lastKnownRoundNumber = null;
-    let lastTopResultRound = null;
-    let settlePollTimer = null;
-    let settlePollAttempts = 0;
-    let burstTriggeredForRoundId = null;
-    let lastZeroRefreshAt = 0;
-    let recoveryPollTimer = null;
-
     function stopRecoveryPoll() {
       if (recoveryPollTimer) {
         clearInterval(recoveryPollTimer);
@@ -5080,7 +5082,7 @@ function renderMiniAppHtml(env) {
       settlePollAttempts = 0;
 
       const baseMs = 250;
-      const maxAttempts = 80; // ~20s de ráfaga rápida
+      const maxAttempts = 80;
 
       settlePollTimer = setInterval(function () {
         if (typeof document !== "undefined" && document.hidden) return;
@@ -5104,7 +5106,6 @@ function renderMiniAppHtml(env) {
       refreshInFlight = (async () => {
         isRefreshing = true;
         try {
-          
           const tBefore = Date.now();
           const currentInitData = getFreshInitData();
           const headers = currentInitData ? { "X-Telegram-Init-Data": currentInitData } : {};
@@ -5330,157 +5331,142 @@ function renderMiniAppHtml(env) {
               betsBox.innerHTML = items.length ? items.join("") : "Ninguna aún";
             }
 
-if (!lite) {
-  try {
-    var depBox = document.getElementById("deposits-list");
-    var deps = data.user && Array.isArray(data.user.deposits) ? data.user.deposits : [];
-    if (depBox) {
-      if (deps.length === 0) {
-        depBox.textContent = "Sin depósitos recientes.";
-      } else {
-        var depHtml = [];
-        for (var i = 0; i < deps.length; i++) {
-          var d = deps[i];
-          if (!d) continue;
-          var fullDepTx = d.tx_reference ? String(d.tx_reference) : "";
-          depHtml.push(
-            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-            "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + renderStatusIcon(d.status) +
-            (fullDepTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullDepTx) + "</div>" : "") +
-            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
-            "</div>"
-          );
-        }
-        depBox.innerHTML = depHtml.join("");
-      }
-    }
-  } catch (depErr) {
-    console.error("Error pintando historial de depósitos:", depErr);
-  }
+            if (!lite) {
+              const depBox = document.getElementById("deposits-list");
+              const wdrBox = document.getElementById("withdrawals-list");
+              const deps = Array.isArray(data.user.deposits) ? data.user.deposits.slice(0, 5) : [];
+              const wdrs = Array.isArray(data.user.withdrawals) ? data.user.withdrawals.slice(0, 5) : [];
 
-  try {
-    var wdrBox = document.getElementById("withdrawals-list");
-    var wdrs = data.user && Array.isArray(data.user.withdrawals) ? data.user.withdrawals : [];
-    if (wdrBox) {
-      if (wdrs.length === 0) {
-        wdrBox.textContent = "Sin retiros recientes.";
-      } else {
-        var wdrHtml = [];
-        for (var j = 0; j < wdrs.length; j++) {
-          var w = wdrs[j];
-          if (!w) continue;
-          var fullDest = w.destination ? String(w.destination) : "";
-          var fullWdrTx = w.tx_hash ? String(w.tx_hash) : "";
-          wdrHtml.push(
-            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-            "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + renderStatusIcon(w.status) +
-            (fullDest ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">Destino: ' + esc(fullDest) + "</div>" : "") +
-            (fullWdrTx ? '<div style="font-size:11px;color:#94a3b8;word-break:break-all;">txHash: ' + esc(fullWdrTx) + "</div>" : "") +
-            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
-            "</div>"
-          );
-        }
-        wdrBox.innerHTML = wdrHtml.join("");
-      }
-    }
-  } catch (wdrErr) {
-    console.error("Error pintando historial de retiros:", wdrErr);
-  }
+              if (depBox) {
+                if (deps.length === 0) {
+                  depBox.textContent = "Sin depósitos recientes.";
+                } else {
+                  depBox.innerHTML = deps.map(function (d) {
+                    const fullTx = d.tx_reference ? String(d.tx_reference) : "";
+                    const statusHtml = renderStatusIcon(d.status);
+                    return (
+                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                      "<strong>+" + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml +
+                      (fullTx
+                        ? '<div style="font-size:8px;line-height:1.2;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-0.2px;">txHash: ' + esc(fullTx) + "</div>"
+                        : "") +
+                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div>" +
+                      "</div>"
+                    );
+                  }).join("");
+                }
+              }
 
-  try {
-    var trfBox = document.getElementById("transfers-list");
-    var trfs = data.user && Array.isArray(data.user.transfers) ? data.user.transfers : [];
-    if (trfBox) {
-      if (trfs.length === 0) {
-        trfBox.textContent = "Sin transferencias recientes.";
-      } else {
-        var trfHtml = [];
-        for (var k = 0; k < trfs.length; k++) {
-          var t = trfs[k];
-          if (!t) continue;
-          var amtNum = Number(t.amount || 0);
-          var isIn = t.type === "transfer_in" || amtNum > 0;
-          var sign = isIn ? "+" : "-";
-          var absVal = fmtNum(Math.abs(amtNum));
-          var effectiveStatus = t.status || (t.error ? "failed" : "sent");
-          trfHtml.push(
-            '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
-            "<strong>" + sign + absVal + " USDT BEP20</strong> " + renderStatusIcon(effectiveStatus) +
-            (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
-            '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
-            "</div>"
-          );
-        }
-        trfBox.innerHTML = trfHtml.join("");
-      }
-    }
-  } catch (trfErr) {
-    console.error("Error pintando historial de transferencias:", trfErr);
-  }
-}
+              if (wdrBox) {
+                if (wdrs.length === 0) {
+                  wdrBox.textContent = "Sin retiros recientes.";
+                } else {
+                  wdrBox.innerHTML = wdrs.map(function (w) {
+                    const fullDest = w.destination ? String(w.destination) : "";
+                    const fullTx = w.tx_hash ? String(w.tx_hash) : "";
+                    const statusHtml = renderStatusIcon(w.status);
+                    return (
+                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                      "<strong>-" + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml +
+                      (fullDest
+                        ? '<div style="font-size:9px;line-height:1.25;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-0.15px;">Destino: ' + esc(fullDest) + "</div>"
+                        : "") +
+                      (fullTx
+                        ? '<div style="font-size:8px;line-height:1.2;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-0.2px;">txHash: ' + esc(fullTx) + "</div>"
+                        : "") +
+                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div>" +
+                      "</div>"
+                    );
+                  }).join("");
+                }
+              }
 
-  } catch (e) {
-    if (!silent) console.error("Error refrescando estado:", e);
-  } finally {
-    updateClock();
-    isRefreshing = false;
-    refreshInFlight = null;
-  }
-})();
-return refreshInFlight;
-}
-        
+              const trfBox = document.getElementById("transfers-list");
+              const trfs = Array.isArray(data.user.transfers) ? data.user.transfers.slice(0, 5) : [];
+              if (trfBox) {
+                if (trfs.length === 0) {
+                  trfBox.textContent = "Sin transferencias recientes.";
+                } else {
+                  trfBox.innerHTML = trfs.map(function (t) {
+                    const amtNum = Number(t.amount || 0);
+                    const isIn = t.type === "transfer_in" || amtNum > 0;
+                    const sign = isIn ? "+" : "-";
+                    const absVal = fmtNum(Math.abs(amtNum));
+                    const effectiveStatus = t.status || (t.error ? "failed" : "sent");
+                    const statusHtml = renderStatusIcon(effectiveStatus);
+
+                    return (
+                      '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+                      "<strong>" + sign + absVal + " USDT BEP20</strong> " + statusHtml +
+                      (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") +
+                      '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div>" +
+                      "</div>"
+                    );
+                  }).join("");
+                }
+              }
+            }
+          }
+
+          updateClock();
+          if (!lite && data.user) {
+            lastFullWalletRefreshAt = Date.now();
+          }
+        } catch (e) {
+          if (!silent) console.error("Error refrescando estado:", e);
+        } finally {
+          isRefreshing = false;
+          refreshInFlight = null;
+        }
+      })();
+
+      return refreshInFlight;
+    }
+
     function updateClock() {
-      try {
-        const btn = document.getElementById("btn-place-bet");
-        const badge = document.getElementById("status-badge");
-        if (!roundData) return;
+      const btn = document.getElementById("btn-place-bet");
+      const badge = document.getElementById("status-badge");
+      if (!roundData) return;
 
-        const estNow = Date.now() + serverOffset;
-        if (activeBannerSummary && activeBannerSummary.expires_at > 0 && estNow >= activeBannerSummary.expires_at) {
-          activeBannerSummary = null;
-          renderTopGainBanner();
-        }
-        const remainingMs = roundData.settle_at - estNow;
-        let secsLeft;
-        let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
+      const estNow = Date.now() + serverOffset;
+      if (activeBannerSummary && activeBannerSummary.expires_at > 0 && estNow >= activeBannerSummary.expires_at) {
+        activeBannerSummary = null;
+        renderTopGainBanner();
+      }
+      const remainingMs = roundData.settle_at - estNow;
+      let secsLeft;
+      let isLocked = roundData.status !== "open" || estNow >= roundData.lock_at;
 
-        if (remainingMs > 0) {
-          secsLeft = Math.ceil(remainingMs / 1000);
-          if (roundData.status === "open") {
-            stopSettleBurst();
-          }
-        } else {
-          secsLeft = 0;
-          isLocked = true;
-          startSettleBurst(roundData.round_id);
-          const nowMs = Date.now();
-          if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 1000) {
-            lastZeroRefreshAt = nowMs;
-            refreshState(true, true);
-          }
+      if (remainingMs > 0) {
+        secsLeft = Math.ceil(remainingMs / 1000);
+        if (roundData.status === "open") {
+          stopSettleBurst();
         }
+      } else {
+        secsLeft = 0;
+        isLocked = true;
+        startSettleBurst(roundData.round_id);
+        const nowMs = Date.now();
+        if (!isRefreshing && !refreshInFlight && nowMs - lastZeroRefreshAt >= 250) {
+          lastZeroRefreshAt = nowMs;
+          refreshState(true, true);
+        }
+      }
 
-        const roundInfoEl = document.getElementById("round-info");
-        if (roundInfoEl) {
-          roundInfoEl.textContent =
-            secsLeft > 0
-              ? "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s"
-              : "🌀 Ronda #" + roundData.round_number + " • ⏳️ Liquidando ronda...";
-        }
+      document.getElementById("round-info").textContent =
+        secsLeft > 0
+          ? "🌀 Ronda #" + roundData.round_number + " • ⏳️ Cierra en " + secsLeft + "s"
+          : "🌀 Ronda #" + roundData.round_number + " • ⏳️ Liquidando ronda...";
 
-        if (badge && btn) {
-          if (isLocked) {
-            badge.textContent = "🛑 Mercado bloqueado";
-            badge.className = "badge locked";
-            btn.disabled = true;
-          } else {
-            badge.textContent = "🟢 Mercado abierto";
-            badge.className = "badge";
-            btn.disabled = false;
-          }
-        }
-      } catch (e) {}
+      if (isLocked) {
+        badge.textContent = "🛑 Mercado bloqueado";
+        badge.className = "badge locked";
+        btn.disabled = true;
+      } else {
+        badge.textContent = "🟢 Mercado abierto";
+        badge.className = "badge";
+        btn.disabled = false;
+      }
     }
 
     document.getElementById("btn-place-bet").onclick = async function () {
@@ -5533,10 +5519,10 @@ return refreshInFlight;
         }
         document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
         setWalletFeedback(
-        "Acreditado +" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
-        "#86efac",
-        4500
-       );
+          "Acreditado +" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
+          "#86efac",
+          4500
+        );
         document.getElementById("dep-ref").value = "";
         await refreshState(false, false);
       } catch (e) {
@@ -5561,10 +5547,10 @@ return refreshInFlight;
         }
         document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
         setWalletFeedback(
-        "Retiro enviado -" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
-       "#86efac",
-      4500
-      );
+          "Retiro enviado -" + fmtNum(data.amount) + " USDT BEP20 (txHash: " + data.tx_hash + ")",
+          "#86efac",
+          4500
+        );
         document.getElementById("wdr-amount").value = "";
         document.getElementById("wdr-dest").value = "";
         await refreshState(false, false);
@@ -5610,7 +5596,7 @@ return refreshInFlight;
     };
 
     renderOptions();
-    refreshState(true, false);
+    refreshState(false, false);
     setInterval(updateClock, 250);
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function () { refreshState(true, true); }, 40000);
@@ -5619,7 +5605,7 @@ return refreshInFlight;
         refreshState(true, true);
       }
     });
-  </script>
+ </script>
 </body>
 </html>`;
 }
