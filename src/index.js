@@ -5394,13 +5394,13 @@ async function refreshState(lite = true, silent = false) {
          if (!lite && typeof renderWalletHistory === "function") {
           renderWalletHistory(data.user);
         }
-         if (!lite) {
-          lastFullWalletRefreshAt = Date.now();
-        }
        }
       }
 
        updateClock();
+       if (!lite && data.user) {
+        lastFullWalletRefreshAt = Date.now();
+      }
     } catch (e) {
       if (!silent) console.error("Error refrescando estado:", e);
     } finally {
