@@ -2379,6 +2379,18 @@ async function getTransferred24h(dbLedger, senderId, now) {
   return round4(row?.total_24h ?? 0);
 }
 
+async function getWithdrawn24h(dbLedger, telegramId, now) {
+  const cutoff = now - WINDOW_24H_MS;
+  const row = await dbLedger.prepare(
+    `SELECT ROUND(COALESCE(SUM(amount), 0), 4) AS total_24h
+     FROM withdrawals
+     WHERE telegram_id = ? AND status IN ('sent', 'processing', 'pending') AND created_at >= ?`
+  )
+    .bind(telegramId, cutoff)
+    .first();
+  return round4(row?.total_24h ?? 0);
+}
+
 async function handleInternalTransfer(request, env) {
   let body;
   try {
@@ -5513,4 +5525,4 @@ function renderMiniAppHtml(env) {
   </script>
 </body>
 </html>`;
-}
+                                     }
