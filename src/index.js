@@ -4699,9 +4699,9 @@ function renderMiniAppHtml(env) {
         }
 
         if (target === "sec-wallet") {
-        const shouldLoadFullWallet = Date.now() - lastFullWalletRefreshAt > 12000;
-        refreshState(!shouldLoadFullWallet, false);
-       }
+       // Siempre pedimos FULL al abrir la billetera para asegurar que cargue
+        refreshState(false, false);
+        }
       };
     });
 
@@ -5032,22 +5032,42 @@ async function refreshState(lite = true, silent = false) {
   if (silent && typeof document !== "undefined" && document.hidden) return;
   if (refreshInFlight) {
     if (lite) return refreshInFlight;
-    await refreshInFlight;
-    if (refreshInFlight) return refreshInFlight;
   }
 
   refreshInFlight = (async () => {
     isRefreshing = true;
+    
     try {
       const tBefore = Date.now();
       const currentInitData = getFreshInitData();
       const headers = currentInitData ? { "X-Telegram-Init-Data": currentInitData } : {};
       const endpoint = lite ? "/api/state?lite=1" : "/api/state";
-      const res = await fetch(endpoint, { headers: headers, cache: "no-store" });
+      
+      const res = await fetch(endpoint, { headers: headers, cache: "no-store", signal: controller.signal });
+      clearTimeout(timeoutId); 
+      
       const tAfter = Date.now();
       const data = await res.json();
-      if (!data.ok) return;
 
+// 🔍 DIAGNÓSTICO VISUAL
+const infoEl = document.getElementById("round-info");
+if (data.ok && !data.user) {
+  infoEl.textContent = "⚠️ Error de sesión: Telegram no validó tu usuario. Reabre la app.";
+} else if (data.ok && data.user) {
+  // Comprobamos si el historial vino vacío
+  if (data.user.deposits && data.user.deposits.length > 0) {
+       console.log("✅ Depósitos recibidos:", data.user.deposits.length);
+  }
+  if (data.user.transfers && data.user.transfers.length > 0) {
+       console.log("✅ Transferencias recibidas:", data.user.transfers.length);
+  }
+}
+
+if (!data.ok) return;
+      if (!data.user) {
+        console.warn("⚠️ [API] El backend no devolvió 'user'. Historial y saldo no se actualizarán. Verifica el initData o el BOT_TOKEN.");
+      }
+      
       const rttMs = Math.max(0, tAfter - tBefore);
       const midClientTime = Math.round((tBefore + tAfter) / 2);
       const rawOffset = Number(data.server_time) - midClientTime;
@@ -5341,11 +5361,14 @@ async function refreshState(lite = true, silent = false) {
   return refreshInFlight;
 }
 
-    function updateClock() {
-      const btn = document.getElementById("btn-place-bet");
-      const badge = document.getElementById("status-badge");
-      if (!roundData) return;
-
+  function updateClock() {
+  const btn = document.getElementById("btn-place-bet");
+  const badge = document.getElementById("status-badge");
+  if (!roundData) {
+    document.getElementById("round-info").textContent = "🌀 Conectando con el servidor...";
+    return;
+  }
+ 
       const estNow = Date.now() + serverOffset;
       if (activeBannerSummary && activeBannerSummary.expires_at > 0 && estNow >= activeBannerSummary.expires_at) {
         activeBannerSummary = null;
@@ -5524,4 +5547,4 @@ async function refreshState(lite = true, silent = false) {
   </script>
 </body>
 </html>`;
-  }
+}
