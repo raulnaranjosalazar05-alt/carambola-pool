@@ -5263,12 +5263,17 @@ function renderMiniAppHtml(env) {
   trfBox.textContent = "Cargando...";
 
   try {
-    const res = await fetch("/api/state", {
-      headers: { "X-Telegram-Init-Data": getFreshInitData() },
-      cache: "no-store"
-    });
-    const data = await res.json();
-    
+  const res = await fetch("/api/state", {
+    headers: { "X-Telegram-Init-Data": getFreshInitData() },
+    cache: "no-store"
+  });
+  
+  if (!res.ok) {
+    throw new Error("Servidor HTTP " + res.status);
+  }
+  
+  const data = await res.json();
+  
     if (!data.ok || !data.user) {
       depBox.textContent = "Sesión inválida. Reabre la app.";
       wdrBox.textContent = "Sesión inválida. Reabre la app.";
@@ -5315,10 +5320,10 @@ function renderMiniAppHtml(env) {
       }).join("");
     }
   } catch (err) {
-    depBox.textContent = "Error de conexión.";
-    wdrBox.textContent = "Error de conexión.";
-    trfBox.textContent = "Error de conexión.";
-  }
+  depBox.textContent = "Error: " + (err.message || "Desconocido");
+  wdrBox.textContent = "Error: " + (err.message || "Desconocido");
+  trfBox.textContent = "Error: " + (err.message || "Desconocido");
+ }
 }
 
     function updateClock() {
