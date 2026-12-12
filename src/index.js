@@ -4460,6 +4460,22 @@ function renderMiniAppHtml(env) {
       font-size: 12.5px;
       font-weight: 800;
     }
+      @keyframes pulse-green {
+      0% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
+      70% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(74, 222, 128, 0); }
+      100% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+    }
+    
+    .dot-pulse {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #4ade80;
+      animation: pulse-green 1.5s infinite;
+      vertical-align: middle;
+      margin-right: 4px;
+    }
     
   </style>
 </head>
@@ -5241,7 +5257,7 @@ document.getElementById("copy-ref-btn").onclick = function () {
                     const g = grouped[k];
                     return g.won
                       ? '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ') <span style="color:#4ade80;font-weight:700;">✓</span> +' + fmtNum(g.pay) + "</span>"
-                      : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ") <span style="color:#ef4444;font-weight:900;">✖</span></span>";
+                      : '<span class="pill pill-compact">' + g.name + " (" + fmtNum(g.amt) + ') <span style="color:#ef4444;font-weight:900;">✖</span></span>';
                   });
                 prevBox.innerHTML =
                   '<div style="margin-bottom:4px;color:#cbd5e1;"><strong>Ronda anterior (' + formatOutcomeEs(lrs) + ")</strong></div>" +
