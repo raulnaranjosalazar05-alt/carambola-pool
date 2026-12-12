@@ -4455,26 +4455,28 @@ function renderMiniAppHtml(env) {
       text-overflow: clip;
       word-break: break-word;
     }
-    .round-gain-banner strong {
+     .round-gain-banner strong {
       color: #4ade80;
       font-size: 12.5px;
       font-weight: 800;
     }
-  @keyframes pulse-green {
-  0% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
-  70% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(74, 222, 128, 0); }
-  100% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
-}
-.dot-pulse {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: #4ade80;
-  animation: pulse-green 1.5s infinite;
-  vertical-align: middle;
-  margin-right: 4px;
-}
+    
+    @keyframes pulse-green {
+      0% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
+      70% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(74, 222, 128, 0); }
+      100% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+    }
+    
+    .dot-pulse {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #4ade80;
+      animation: pulse-green 1.5s infinite;
+      vertical-align: middle;
+      margin-right: 4px;
+    }
   </style>
 </head>
 <body>
