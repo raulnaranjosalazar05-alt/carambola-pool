@@ -4860,8 +4860,8 @@ function renderMiniAppHtml(env) {
       if (refVal > 0) parts.push("Referidos: <strong>+" + fmtNum(refVal) + "</strong>");
 
       gainMain.innerHTML =
-    '<span style="color:#4ade80;font-size:14px;">★</span> Ronda #' + lrs.round_number +
-    (parts.length ? " (" + parts.join(" · ") + ")" : "");
+     '🎉 Ronda #' + lrs.round_number +
+     (parts.length ? " (" + parts.join(" · ") + ")" : "") + ' 🎊';
       gainBanner.style.display = "block";
     }
 
@@ -5418,10 +5418,10 @@ if (typeof data.user.remaining_transfer_24h === "number") {
       depBox.innerHTML = deps.map(function (d) {
         const fullTx = d.tx_reference ? String(d.tx_reference) : "";
         const statusHtml = renderStatusIcon(d.status);
-        return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+        return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:4px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
-               '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
+               (fullTx ? '<div style="font-size:3px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
 
@@ -5432,11 +5432,11 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         const fullDest = w.destination ? String(w.destination) : "";
         const fullTx = w.tx_hash ? String(w.tx_hash) : "";
         const statusHtml = renderStatusIcon(w.status);
-        return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+        return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullDest ? '<div style="font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:4px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
-               '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
+               (fullDest ? '<div style="font-size:9px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:3px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
 
@@ -5450,10 +5450,10 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         const absVal = fmtNum(Math.abs(amtNum));
         const effectiveStatus = t.status || (t.error ? "failed" : "sent");
         const statusHtml = renderStatusIcon(effectiveStatus);
-        return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
+        return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>' + sign + absVal + " USDT BEP20</strong> " + statusHtml + 
-               (t.description ? '<div style="font-size:11px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") + 
-               '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div></div>";
+               (t.description ? '<div style="font-size:9px;color:#94a3b8;">' + esc(t.description) + "</div>" : "") + 
+               '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(t.created_at) + "</div></div>";
       }).join("");
     }
   } catch (err) {
