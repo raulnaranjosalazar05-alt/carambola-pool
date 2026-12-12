@@ -4278,7 +4278,7 @@ function renderMiniAppHtml(env) {
   const safeChannelJson = JSON.stringify(channel).replace(/</g, "\\u003c");
   const safeChatJson = JSON.stringify(rawChat).replace(/</g, "\\u003c");
 
-return `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -4288,12 +4288,41 @@ return `<!DOCTYPE html>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #0b101b; color: #f3f6fc; padding: 14px 14px 82px; }
     .card { max-width: 480px; margin: 0 auto 12px; background: #151e30; border: 1px solid #263554; border-radius: 16px; padding: 15px; box-shadow: 0 8px 24px rgba(0,0,0,0.25); }
-    h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.2px; }
+    h1 { 
+  margin: 0 0 4px; 
+  font-size: 22px; 
+  letter-spacing: 0.5px;
+  background: linear-gradient(90deg, #60a5fa, #c084fc);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  font-weight: 800;
+}
+
+#tg-user {
+  color: #c084fc; /* Violeta */
+  font-weight: 600;
+  font-size: 13px;
+}
     h2 { margin: 0 0 10px; font-size: 15px; color: #e2e8f0; }
     p { margin: 5px 0; color: #b8c4dc; font-size: 13px; word-break: break-word; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .badge { display: inline-block; background: #153626; color: #6ee7a8; border: 1px solid #1f5c3d; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-    .locked { background: #471920; color: #fca5a5; border-color: #7f1d1d; }
+    .badge { 
+  display: inline-block; 
+  background: #064e3b; 
+  color: #34d399; 
+  border: 1px solid #10b981; 
+  padding: 5px 12px; 
+  border-radius: 999px; 
+  font-size: 12px; 
+  font-weight: 700; 
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.3); 
+}
+.locked { 
+  background: #7f1d1d; 
+  color: #fca5a5; 
+  border-color: #ef4444; 
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3);
+}
     .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
     .tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0 12px; }
     .tab { padding: 9px 6px; border-radius: 10px; border: 1px solid #2a3a5c; background: #0e1524; color: #cbd5e1; font-weight: 600; font-size: 13px; cursor: pointer; transition: 0.15s ease; }
@@ -4458,36 +4487,59 @@ return `<!DOCTYPE html>
       font-size: 12.5px;
       font-weight: 800;
     }
-      @keyframes pulse-green {
-      0% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
-      70% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(74, 222, 128, 0); }
-      100% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
-    }
-    
-    .dot-pulse {
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background-color: #4ade80;
-      animation: pulse-green 1.5s infinite;
-      vertical-align: middle;
-      margin-right: 4px;
-    }
-    
+  @keyframes pulse-green {
+  0% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.8); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.dot-pulse {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #4ade80;
+  animation: pulse-green 1s infinite; 
+  vertical-align: middle;
+  margin-right: 4px;
+}
+@keyframes pulse-red {
+  0% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.8); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.dot-pulse-red {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #ef4444; 
+  animation: pulse-red 1s infinite; 
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+  #round-info {
+  font-size: 13.5px;
+  color: #94a3b8;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
   </style>
 </head>
 <body>
   <div class="card">
     <div class="row">
-      <span id="status-badge" class="badge">● Conectado</span>
+      <span id="status-badge" class="badge">● Conectando</span>
       <div id="balance-view" class="balance-chip">Saldo: 0.00 USDT</div>
     </div>
     <div id="round-gain-banner" class="round-gain-banner">
       <span id="round-gain-main"></span>
     </div>
     <h1 style="margin-top:10px;">Carambola Pool</h1>
-    <p id="round-info"><span style="color:#60a5fa;">⟳</span> Conectando con el servidor...</p>
+    <p id="round-info"><span style="color:#60a5fa;">⟳</span> Conectando... <span style="color:#fbbf24;">⧗</span> Esperando ronda...</p>
     <p id="tg-user">Sesión: cargando...</p>
   </div>
 
@@ -4621,6 +4673,9 @@ return `<!DOCTYPE html>
   </nav>
 
  <script>
+    window.onerror = function(msg, url, line, col, error) {
+      alert("🚨 ERROR EN LÍNEA " + line + ": " + msg);
+    };
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
@@ -5429,18 +5484,19 @@ document.getElementById("copy-ref-btn").onclick = function () {
 
      document.getElementById("round-info").innerHTML =
      secsLeft > 0
-    ? '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Cierra en ' + secsLeft + "s"
-    : '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Liquidando...';
+    ? '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Cierra en ' + secsLeft + " segundos"
+    : '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Liquidando ronda...';
     
   if (isLocked) {
-  badge.innerHTML = '<span style="color:#ef4444;">●</span> Mercado bloqueado';
+  badge.innerHTML = '<span class="dot-pulse-red"></span>Mercado bloqueado';
   badge.className = "badge locked";
   btn.disabled = true;
 } else {
-  badge.innerHTML = '<span class="dot-pulse"></span>Mercado abierto';
+  badge.innerHTML = '<span class="dot-pulse"></span>Mercado abierto'; 
   badge.className = "badge";
   btn.disabled = false;
   }
+ }
 
   document.getElementById("btn-place-bet").onclick = async function () {
 const btn = document.getElementById("btn-place-bet");
