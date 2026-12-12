@@ -4306,22 +4306,23 @@ function renderMiniAppHtml(env) {
     h2 { margin: 0 0 10px; font-size: 15px; color: #e2e8f0; }
     p { margin: 5px 0; color: #b8c4dc; font-size: 13px; word-break: break-word; }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .badge { 
+   .badge { 
   display: inline-block; 
-  background: #064e3b; 
-  color: #34d399; 
-  border: 1px solid #10b981; 
+  background: #064e3b; /* Verde muy oscuro (Emerald 900) */
+  color: #34d399; /* Verde brillante (Emerald 400) */
+  border: 1px solid #10b981; /* Borde verde medio (Emerald 500) */
   padding: 5px 12px; 
   border-radius: 999px; 
   font-size: 12px; 
   font-weight: 700; 
   box-shadow: 0 0 8px rgba(16, 185, 129, 0.3); 
 }
+
 .locked { 
-  background: #a14444; 
-  color: #f34f4b; 
-  border-color: #f84444; 
-  box-shadow: 0 0 10px rgba(239, 68, 68, 0.4); 
+  background: #7f1d1d; /* Rojo muy oscuro (Red 900) - Igual de oscuro que el verde */
+  color: #f87171; /* Rojo brillante (Red 400) - Igual de brillante que el verde */
+  border: 1px solid #ef4444; /* Borde rojo medio (Red 500) - Igual que el verde */
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3); /* Mismo brillo (0.3) pero en rojo */
 }
     .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
     .tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0 12px; }
@@ -4498,11 +4499,12 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #4ade80;
-  animation: pulse-green 3s infinite; 
+  background-color: #4ade80; 
+  animation: pulse-green 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
+
 @keyframes pulse-red {
   0% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.3; transform: scale(0.8); }
@@ -4514,8 +4516,8 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #df4444; 
-  animation: pulse-red 3s infinite; 
+  background-color: #f87171; 
+  animation: pulse-red 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -5409,7 +5411,7 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(d.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
@@ -5423,8 +5425,8 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(w.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullDest ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullDest ? '<div style="font-size:8.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
@@ -5702,4 +5704,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-  }
+}
