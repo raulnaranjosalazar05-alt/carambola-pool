@@ -5367,10 +5367,9 @@ function renderMiniAppHtml(env) {
       }).join("");
     }
   } catch (err) {
-  depBox.textContent = "Error al cargar. Reintenta en unos segundos.";
-  wdrBox.textContent = "Error al cargar. Reintenta en unos segundos.";
-  trfBox.textContent = "Error al cargar. Reintenta en unos segundos.";
-  console.error("Error técnico en historial:", err);
+  depBox.textContent = "Error: " + (err.message || "Desconocido");
+  wdrBox.textContent = "Error: " + (err.message || "Desconocido");
+  trfBox.textContent = "Error: " + (err.message || "Desconocido");
 }
 }
 
@@ -5615,4 +5614,4 @@ try {
   </script>
 </body>
 </html>`;
-  }
+}
