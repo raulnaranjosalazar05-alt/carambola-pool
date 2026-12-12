@@ -4620,16 +4620,10 @@ function renderMiniAppHtml(env) {
     <button type="button" class="nav-btn" data-sec="sec-results"><span class="nav-ico">®️</span><span>Resultados</span></button>
   </nav>
 
-  <script>
-    // 🔧 B21: Capturador de errores visual
+ <script>
     window.onerror = function(msg, url, line, col, error) {
-      const errorDiv = document.createElement("div");
-      errorDiv.style.cssText = "position:fixed;top:0;left:0;right:0;background:#ef4444;color:#fff;padding:15px;font-size:14px;z-index:99999;text-align:center;font-family:monospace;";
-      errorDiv.textContent = "🚨 ERROR JS: " + msg + " (Línea " + line + ")";
-      document.body.appendChild(errorDiv);
-      return false;
+      alert("🚨 ERROR EN LÍNEA " + line + ": " + msg);
     };
-
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
