@@ -873,7 +873,7 @@ async function getHotWalletUsdtBalance(env) {
   return round4(weiToDecimalString(wei, USDT_DECIMALS));
 }
 
-const MIN_COLD_SWEEP_AMOUNT = 0.01;
+const MIN_COLD_SWEEP_AMOUNT = 1.0;
 
 async function ensureHouseColdSweepsTable(env) {
   await env.DB_HISTORY.prepare(
@@ -1573,7 +1573,7 @@ async function handleAutoDeposit(request, env) {
     .bind(txHash)
     .first();
   if (existingTx) {
-    return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
+    return jsonResponse({ ok: false, error: "Este txHash ya fue acreditado anteriormente." }, 409);
   }
 
   const rpcUrl = env.BSC_RPC_URL || DEFAULT_BSC_RPC;
@@ -1630,7 +1630,7 @@ async function handleAutoDeposit(request, env) {
     .run();
 
   if ((insRes?.meta?.changes ?? 0) === 0) {
-    return jsonResponse({ ok: false, error: "Este hash ya fue acreditado anteriormente." }, 409);
+    return jsonResponse({ ok: false, error: "Este txHash ya fue acreditado anteriormente." }, 409);
   }
 
   const tgFirstName = sanitizeDisplayName(verified?.user?.first_name || "Jugador");
@@ -4318,9 +4318,9 @@ function renderMiniAppHtml(env) {
   box-shadow: 0 0 8px rgba(16, 185, 129, 0.3); 
 }
 .locked { 
-  background: #5f0410; 
-  color: #f44447; 
-  border-color: #c84444; 
+  background: #a14444; 
+  color: #f34f4b; 
+  border-color: #f84444; 
   box-shadow: 0 0 10px rgba(239, 68, 68, 0.4); 
 }
     .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
@@ -4499,7 +4499,7 @@ function renderMiniAppHtml(env) {
   height: 8px;
   border-radius: 50%;
   background-color: #4ade80;
-  animation: pulse-green 2s infinite; 
+  animation: pulse-green 3s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -4514,8 +4514,8 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #ef4444; 
-  animation: pulse-red 2s infinite; 
+  background-color: #df4444; 
+  animation: pulse-red 3s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -4544,7 +4544,7 @@ function renderMiniAppHtml(env) {
   </div>
 
   <div id="sec-play" class="card">
-    <h2 style="color:#93c5fd;font-weight:700;">MERCADOS DISPONIBLES:</h2>
+    <h2 style="color:#ffffff;font-weight:700;">MERCADOS DISPONIBLES:</h2>
     <div class="tabs">
       <button type="button" class="tab active" data-pool="color">Color</button>
       <button type="button" class="tab" data-pool="size">Tamaño</button>
@@ -5409,7 +5409,7 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(d.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:9.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
@@ -5423,8 +5423,8 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(w.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullDest ? '<div style="font-size:9.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:9.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullDest ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:6.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
@@ -5484,9 +5484,9 @@ document.getElementById("copy-ref-btn").onclick = function () {
 
      document.getElementById("round-info").innerHTML =
      secsLeft > 0
-    ? '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Cierra en ' + secsLeft + " segundos"
-    : '<span style="color:#60a5fa;">⟳</span> Ronda #' + roundData.round_number + ' • <span style="color:#fbbf24;">⧗</span> Liquidando ronda...';
-    
+    ? '<span style="color:#60a5fa;">⟳ Ronda #' + roundData.round_number + ' • ⏰️ Cierra en ' + secsLeft + " segundos</span>"
+    : '<span style="color:#60a5fa;">⟳ Ronda #' + roundData.round_number + ' • ⏰️ Liquidando ronda...</span>';
+
   if (isLocked) {
   badge.innerHTML = '<span class="dot-pulse-red"></span>Mercado bloqueado';
   badge.className = "badge locked";
@@ -5626,7 +5626,8 @@ if (!destination.startsWith("0x") || destination.length !== 42) {
       return;
     }
     document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
-    setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Retiro enviado: -' + fmtNum(data.amount) + " USDT", "#86efac", 5000);
+    const feeWdr = round4(data.amount * 0.01);
+    setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Retiro enviado: -' + fmtNum(data.amount) + " USDT (Comisión 1%: -" + fmtNum(feeWdr) + " USDT)", "#86efac", 5000);
     document.getElementById("wdr-amount").value = "";
     document.getElementById("wdr-dest").value = "";
     await refreshState(false, false);
@@ -5675,7 +5676,7 @@ if (isNaN(amount) || amount <= 0) {
     }
     document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
     const quien = data.recipient_name ? data.recipient_name : "ID " + data.recipient_id;
-    setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Has transferido ' + fmtNum(data.amount) + " USDT a " + quien, "#86efac", 5000);
+    setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Has transferido ' + fmtNum(data.amount) + " USDT a " + quien + " (Comisión 1%: -" + fmtNum(data.fee_amount || 0) + " USDT)", "#86efac", 5000);
     document.getElementById("trf-recipient").value = "";
     document.getElementById("trf-amount").value = "";
     await refreshState(false, false);
@@ -5701,4 +5702,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-}
+  }
