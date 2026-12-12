@@ -4318,10 +4318,10 @@ function renderMiniAppHtml(env) {
   box-shadow: 0 0 8px rgba(16, 185, 129, 0.3); 
 }
 .locked { 
-  background: #7f1d1d; 
-  color: #fca5a5; 
-  border-color: #ef4444; 
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3);
+  background: #5f0410; 
+  color: #f44447; 
+  border-color: #c84444; 
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.4); 
 }
     .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
     .tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0 12px; }
@@ -4499,7 +4499,7 @@ function renderMiniAppHtml(env) {
   height: 8px;
   border-radius: 50%;
   background-color: #4ade80;
-  animation: pulse-green 1s infinite; 
+  animation: pulse-green 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -4515,14 +4515,14 @@ function renderMiniAppHtml(env) {
   height: 8px;
   border-radius: 50%;
   background-color: #ef4444; 
-  animation: pulse-red 1s infinite; 
+  animation: pulse-red 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
 
   #round-info {
   font-size: 13.5px;
-  color: #94a3b8;
+  color: #34a1b9;
   font-weight: 600;
   letter-spacing: 0.2px;
 }
