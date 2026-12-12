@@ -354,8 +354,8 @@ export default {
                     .bind(uid)
                     .all(),
                   env.DB_LEDGER.prepare(
-                    `SELECT entry_id, type, amount, description, status, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
-                  )
+                 `SELECT entry_id, type, amount, description, created_at FROM ledger_entries WHERE telegram_id = ? AND type IN ('transfer_out', 'transfer_in') ORDER BY created_at DESC LIMIT 5`
+                 )
                     .bind(uid)
                     .all(),
                 ]);
@@ -5613,5 +5613,5 @@ try {
     });
   </script>
 </body>
-</html>`;
+</html>`;  
 }
