@@ -4033,7 +4033,7 @@ async function publishUserWithdrawalToChannel(env, telegramId, amount, destinati
     `👤 <b>Usuario:</b> <code>${escapeHtml(userLabel)}</code>\n` +
     `💵 <b>Monto:</b> <b>${escapeHtml(round4(Number(amount) || 0).toFixed(4))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
     `📥 <b>Destino:</b> <code>${escapeHtml(String(destination || ""))}</code>\n` +
-    `🔗 <b>HASH:</b> <code>${escapeHtml(String(txHash || ""))}</code>\n` +
+    `🔗 <b>txHash:</b> <code>${escapeHtml(String(txHash || ""))}</code>\n` +
     `🕒 <b>Hora:</b> <code>${escapeHtml(utcTime)}</code>`;
 
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text, true);
@@ -4592,7 +4592,7 @@ function renderMiniAppHtml(env) {
 
     <div id="form-withdraw" style="display:none;">
       <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Comisión 1%</div>
-      <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
+      <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: Cargando...</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
       <input id="wdr-dest" type="text" placeholder="Wallet de destino 0x... (42 caracteres)" />
       <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
@@ -4600,7 +4600,7 @@ function renderMiniAppHtml(env) {
 
     <div id="form-transfer" style="display:none;">
       <div class="fixed-method">Mín. 1 - Máx. 50 USDT • Comisión 1% al remitente</div>
-      <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: 150 USDT BEP20</p>
+      <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: Cargando...</p>
       <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
       <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
       <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
@@ -5393,11 +5393,20 @@ document.getElementById("copy-ref-btn").onclick = function () {
   }
   
   if (!data.user) {
-    depBox.textContent = "Sesión inválida. Reabre la app.";
-    wdrBox.textContent = "Sesión inválida. Reabre la app.";
-    trfBox.textContent = "Sesión inválida. Reabre la app.";
-    return;
-  }
+  depBox.textContent = "Sesión inválida. Reabre la app.";
+  wdrBox.textContent = "Sesión inválida. Reabre la app.";
+  trfBox.textContent = "Sesión inválida. Reabre la app.";
+  return;
+}
+
+if (typeof data.user.remaining_24h === "number") {
+  const limEl = document.getElementById("limit-24h-info");
+  if (limEl) limEl.textContent = "Disponible en 24 horas: " + fmtNum(data.user.remaining_24h) + " USDT BEP20";
+}
+if (typeof data.user.remaining_transfer_24h === "number") {
+  const trfLimEl = document.getElementById("trf-limit-24h-info");
+  if (trfLimEl) trfLimEl.textContent = "Disponible en 24 horas: " + fmtNum(data.user.remaining_transfer_24h) + " USDT BEP20";
+}
 
   const deps = data.user.deposits || [];
   const wdrs = data.user.withdrawals || [];
@@ -5411,7 +5420,7 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(d.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:4px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
@@ -5425,8 +5434,8 @@ document.getElementById("copy-ref-btn").onclick = function () {
         const statusHtml = renderStatusIcon(w.status);
         return '<div style="padding:5px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullDest ? '<div style="font-size:8.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullDest ? '<div style="font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:4px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:11px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
