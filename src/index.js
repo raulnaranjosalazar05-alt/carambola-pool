@@ -4281,6 +4281,8 @@ function renderMiniAppHtml(env) {
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
+<script src="https://cdn.jsdelivr.net/npm/eruda"></script>
+<script>eruda.init();</script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Carambola Pool</title>
@@ -4619,6 +4621,15 @@ function renderMiniAppHtml(env) {
   </nav>
 
   <script>
+    // 🔧 B21: Capturador de errores visual
+    window.onerror = function(msg, url, line, col, error) {
+      const errorDiv = document.createElement("div");
+      errorDiv.style.cssText = "position:fixed;top:0;left:0;right:0;background:#ef4444;color:#fff;padding:15px;font-size:14px;z-index:99999;text-align:center;font-family:monospace;";
+      errorDiv.textContent = "🚨 ERROR JS: " + msg + " (Línea " + line + ")";
+      document.body.appendChild(errorDiv);
+      return false;
+    };
+
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
@@ -5442,20 +5453,22 @@ document.getElementById("copy-ref-btn").onclick = function () {
  }
 
   document.getElementById("btn-place-bet").onclick = async function () {
-  const btn = document.getElementById("btn-place-bet");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "Procesando...";
-  
-  const amount = parseNum(document.getElementById("bet-amount").value);
+const btn = document.getElementById("btn-place-bet");
+if (btn.disabled) return;
+btn.disabled = true;
+btn.textContent = "Procesando...";
 
-  if (isNaN(amount) || amount < 0.10) {
-    setBetFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido (mínimo 0.10 USDT).', "#fca5a5", 5000);
-    return;
-  }
+const amount = parseNum(document.getElementById("bet-amount").value);
 
-  setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
-  try {
+if (isNaN(amount) || amount < 0.10) {
+  setBetFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido (mínimo 0.10 USDT).', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Confirmar apuesta"; 
+  return;
+}
+
+setBetFeedback("Enviando apuesta...", "#cbd5e1", 0);
+try {
     const res = await fetch("/api/bet", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -5480,22 +5493,26 @@ document.getElementById("copy-ref-btn").onclick = function () {
   }
 };
 
-    document.getElementById("btn-deposit").onclick = async function () {
-  const btn = document.getElementById("btn-deposit");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "Procesando...";
+document.getElementById("btn-deposit").onclick = async function () {
+const btn = document.getElementById("btn-deposit");
+if (btn.disabled) return;
+btn.disabled = true;
+btn.textContent = "Procesando...";
 
-  const tx_reference = document.getElementById("dep-ref").value.trim();
+const tx_reference = document.getElementById("dep-ref").value.trim();
 
-  if (!tx_reference) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Por favor, ingresa el txHash.', "#fca5a5", 5000);
-    return;
-  }
-  if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> txHash inválido. Debe empezar por 0x y tener 66 caracteres.', "#fca5a5", 5000);
-    return;
-  }
+if (!tx_reference) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Por favor, ingresa el txHash.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Acreditar depósito automático"; 
+  return;
+}
+if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> txHash inválido. Debe empezar por 0x y tener 66 caracteres.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Acreditar depósito automático"; 
+  return;
+}
 
   setWalletFeedback("Verificando transacción BEP20...", "#cbd5e1", 0);
   try {
@@ -5522,29 +5539,35 @@ document.getElementById("copy-ref-btn").onclick = function () {
   }
 };
 
-    document.getElementById("btn-withdraw").onclick = async function () {
-  const btn = document.getElementById("btn-withdraw");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "Procesando...";
+document.getElementById("btn-withdraw").onclick = async function () {
+const btn = document.getElementById("btn-withdraw");
+if (btn.disabled) return;
+btn.disabled = true;
+btn.textContent = "Procesando...";
 
-  const amount = parseNum(document.getElementById("wdr-amount").value);
-  const destination = document.getElementById("wdr-dest").value.trim();
+const amount = parseNum(document.getElementById("wdr-amount").value);
+const destination = document.getElementById("wdr-dest").value.trim();
 
-  if (isNaN(amount) || amount <= 0) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
-    return;
-  }
-  if (!destination) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa la wallet de destino.', "#fca5a5", 5000);
-    return;
-  }
-  if (!destination.startsWith("0x") || destination.length !== 42) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Wallet inválida. Debe empezar por 0x y tener 42 caracteres.', "#fca5a5", 5000);
-    return;
-  }
+if (isNaN(amount) || amount <= 0) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Solicitar retiro automático"; 
+  return;
+}
+if (!destination) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa la wallet de destino.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Solicitar retiro automático"; 
+  return;
+}
+if (!destination.startsWith("0x") || destination.length !== 42) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Wallet inválida. Debe empezar por 0x y tener 42 caracteres.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Solicitar retiro automático"; // 🔧 B20
+  return;
+}
 
-  setWalletFeedback("Enviando transferencia...", "#cbd5e1", 0);
+  setWalletFeedback("Enviando retiro...", "#cbd5e1", 0);
   try {
     const res = await fetch("/api/wallet/withdraw", {
       method: "POST",
@@ -5570,23 +5593,27 @@ document.getElementById("copy-ref-btn").onclick = function () {
   }
 };
 
-    document.getElementById("btn-transfer").onclick = async function () {
-  const btn = document.getElementById("btn-transfer");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "Procesando...";
+document.getElementById("btn-transfer").onclick = async function () {
+const btn = document.getElementById("btn-transfer");
+if (btn.disabled) return;
+btn.disabled = true;
+btn.textContent = "Procesando...";
 
-  const recipient_id = document.getElementById("trf-recipient").value.trim();
-  const amount = parseNum(document.getElementById("trf-amount").value);
+const recipient_id = document.getElementById("trf-recipient").value.trim();
+const amount = parseNum(document.getElementById("trf-amount").value);
 
-  if (!recipient_id || isNaN(Number(recipient_id))) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un ID de Telegram válido.', "#fca5a5", 5000);
-    return;
-  }
-  if (isNaN(amount) || amount <= 0) {
-    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
-    return;
-  }
+if (!recipient_id || isNaN(Number(recipient_id))) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un ID de Telegram válido.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Enviar transferencia automática"; 
+  return;
+}
+if (isNaN(amount) || amount <= 0) {
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
+  btn.disabled = false; 
+  btn.textContent = "Enviar transferencia automática"; 
+  return;
+}
 
   setWalletFeedback("Enviando transferencia interna...", "#cbd5e1", 0);
   try {
