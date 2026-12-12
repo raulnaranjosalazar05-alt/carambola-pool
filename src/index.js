@@ -4278,11 +4278,9 @@ function renderMiniAppHtml(env) {
   const safeChannelJson = JSON.stringify(channel).replace(/</g, "\\u003c");
   const safeChatJson = JSON.stringify(rawChat).replace(/</g, "\\u003c");
 
-  return `<!DOCTYPE html>
+return `<!DOCTYPE html>
 <html lang="es">
 <head>
-<script src="https://cdn.jsdelivr.net/npm/eruda"></script>
-<script>eruda.init();</script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Carambola Pool</title>
@@ -4623,9 +4621,6 @@ function renderMiniAppHtml(env) {
   </nav>
 
  <script>
-    window.onerror = function(msg, url, line, col, error) {
-      alert("🚨 ERROR EN LÍNEA " + line + ": " + msg);
-    };
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
@@ -5442,11 +5437,10 @@ document.getElementById("copy-ref-btn").onclick = function () {
   badge.className = "badge locked";
   btn.disabled = true;
 } else {
-  badge.innerHTML = '<span style="color:#4ade80;">●</span> Mercado abierto';
+  badge.innerHTML = '<span class="dot-pulse"></span>Mercado abierto';
   badge.className = "badge";
   btn.disabled = false;
   }
- }
 
   document.getElementById("btn-place-bet").onclick = async function () {
 const btn = document.getElementById("btn-place-bet");
