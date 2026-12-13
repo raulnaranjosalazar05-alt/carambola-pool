@@ -93,7 +93,7 @@ const VALID_SELECTIONS = {
 
 const MIN_BET_AMOUNT = 0.1;
 const MIN_DEPOSIT_AMOUNT = 1.0;
-const MIN_WITHDRAW_AMOUNT = 1.0;
+const MIN_WITHDRAW_AMOUNT = 5.0;
 const MAX_WITHDRAW_AMOUNT = 50.0;
 const DAILY_WITHDRAW_LIMIT_24H = 150.0;
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
@@ -4053,14 +4053,20 @@ async function publishUserWithdrawalToChannel(env, telegramId, amount, destinati
       timeZone: "UTC",
     }) + " UTC";
 
-  const text =
-    `📤 <b>Retiro confirmado — Carambola Pool</b>\n\n` +
-    `👤 <b>Usuario:</b> <code>${escapeHtml(userLabel)}</code>\n` +
-    `💵 <b>Monto:</b> <b>${escapeHtml(round4(Number(amount) || 0).toFixed(4))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
-    `📥 <b>Destino:</b> <code>${escapeHtml(String(destination || ""))}</code>\n` +
-    `🔗 <b>txHash:</b> <code>${escapeHtml(String(txHash || ""))}</code>\n` +
-    `🕒 <b>Hora:</b> <code>${escapeHtml(utcTime)}</code>`;
+  const amountNum = round4(Number(amount) || 0);
+const feeAmount = round4(amountNum * WITHDRAW_FEE_RATE);
+const netAmount = round4(amountNum - feeAmount);
 
+const text =
+  `🆕️ <b>Retiro confirmado</b>\n\n` +
+  `👤 <b>Usuario:</b> <code>${escapeHtml(userLabel)}</code>\n` +
+  `💵 <b>Monto solicitado:</b> <b>${escapeHtml(amountNum.toFixed(4))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+  `✅ <b>Comisión (1%):</b> <b>-${escapeHtml(feeAmount.toFixed(4))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+  `📤 <b>Monto enviado:</b> <b>${escapeHtml(netAmount.toFixed(4))} ${escapeHtml(WALLET_METHOD)}</b>\n` +
+  `📥 <b>Destino:</b> <code>${escapeHtml(String(destination || ""))}</code>\n` +
+  `🔗 <b>txHash:</b> <code>${escapeHtml(String(txHash || ""))}</code>\n` +
+  `🕒 <b>Hora:</b> <code>${escapeHtml(utcTime)}</code>`;
+  
   const diag = await sendChannelMessageWithDiag(env.BOT_TOKEN, channel, text, true);
   return diag?.message_id || null;
 }
@@ -5445,7 +5451,7 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         const statusHtml = renderStatusIcon(d.status);
         return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:3px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:2px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
@@ -5460,7 +5466,7 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
                (fullDest ? '<div style="font-size:9px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:3px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
+               (fullTx ? '<div style="font-size:2px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
                '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
@@ -5669,10 +5675,12 @@ if (!destination.startsWith("0x") || destination.length !== 42) {
     await refreshState(false, false);
     loadWalletHistory();
   } catch (e) {
-    setWalletFeedback("Error de conexión.", "#fca5a5", 5000);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Solicitar retiro automático";
+  // Si la red tarda en responder, es probable que la transacción ya esté en curso
+  setWalletFeedback("⏳ Se está procesando tu retiro. Revisa el historial en unos minutos.", "#fbbf24", 5000);
+  setTimeout(() => refreshState(false, false), 3000); // 👈 Refrescamos saldo e historial
+} finally {
+  btn.disabled = false;
+  btn.textContent = "Solicitar retiro automático";
   }
 };
 
@@ -5738,4 +5746,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-  }
+}
