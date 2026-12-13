@@ -3281,10 +3281,23 @@ async function ensureOpenRound(dbBets, dbHistory, now) {
       ) + 1
     : baseNum;
 
-  const alignedOpen = Math.floor(now / ROUND_DURATION_MS) * ROUND_DURATION_MS;
-  const settleAt = alignedOpen + ROUND_DURATION_MS;
-  const lockAt = settleAt - LOCK_BEFORE_MS;
-  const roundId = `R_${nextNum}_${alignedOpen}`;
+// 🔧 FIX: Buscamos el tiempo exacto en que terminó la ronda anterior.
+// Si el servidor durmió, esto evita que las rondas se salten o se solapen.
+const lastRoundRow = await dbBets.prepare(
+  `SELECT settle_at FROM rounds ORDER BY settle_at DESC LIMIT 1`
+).first();
+
+// Calculamos el bloque de tiempo basado en el reloj actual
+let alignedOpen = Math.floor(now / ROUND_DURATION_MS) * ROUND_DURATION_MS;
+
+// Si existe una ronda anterior, la nueva ronda DEBE empezar justo donde terminó la anterior
+if (lastRoundRow && lastRoundRow.settle_at) {
+  alignedOpen = Math.max(alignedOpen, Number(lastRoundRow.settle_at));
+}
+
+const settleAt = alignedOpen + ROUND_DURATION_MS;
+const lockAt = settleAt - LOCK_BEFORE_MS;
+const roundId = `R_${nextNum}_${alignedOpen}`;
 
   await dbBets.prepare(
     `INSERT OR IGNORE INTO rounds
