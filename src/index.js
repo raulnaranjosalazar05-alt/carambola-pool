@@ -1362,14 +1362,14 @@ async function handleTelegramUpdate(update, env) {
   if (update?.inline_query) {
     const queryId = update.inline_query.id;
     const botUsername = String(env.BOT_USERNAME || "").replace(/^@/, "");
-    const webAppUrl = `https://${env.WORKER_DOMAIN || "naranasal05.workers.dev"}/app`; // Asegúrate de poner tu dominio real aquí o en las variables de entorno.
+    const webAppUrl = `https://${env.WORKER_DOMAIN || "naranasal05.workers.dev"}/app`; 
 
     const results = [
       {
         type: "article",
         id: "carambola_play",
         title: "¡Juega y gana USDT!",
-        description: "Rondas de 3 minutos: Adivina si el número será Rojo/Azul o Grande/Pequeño. ¡Gana 1.90x al instante!,
+        description: "Rondas de 3 minutos: Adivina si el número será Rojo/Azul o Grande/Pequeño. ¡Gana 1.90x al instante!",
         thumbnail_url: "https://i.ibb.co/tu-imagen-del-logo.png", // Opcional: pon aquí la URL de tu logo si lo subes a un hosting de imágenes.
         input_message_content: {
           message_text: "¡Ven a jugar a <b>Carambola Pool</b>! Transparencia total: nuestro sistema criptográfico asegura que nadie pueda manipular los resultados.\n\n👇 Entra ahora y multiplica tu capital:",
