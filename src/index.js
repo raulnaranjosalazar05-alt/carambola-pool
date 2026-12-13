@@ -2224,11 +2224,10 @@ async function handleAutoWithdraw(request, env) {
       balance: balAfter,
       remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
     });
-  } catch (err) {
+    } catch (err) {
     const errMsg = String(err?.message || "fallo RPC");
 
-    // Si ya salió a la red y solo tardó más de ~32s en minar, NO reembolsar aquí:
-    // queda en 'processing' con tx_hash para que reconcilePendingWithdrawals lo cierre.
+    // 1. Si tardó en minar, lo dejamos en 'processing'
     if (expectedTxHash && err?.code === "PENDING_ON_CHAIN_TIMEOUT") {
       await env.DB_LEDGER.prepare(
         `UPDATE withdrawals SET tx_hash = COALESCE(tx_hash, ?), status = 'processing' WHERE withdrawal_id = ? AND status IN ('pending', 'processing')`
@@ -2254,7 +2253,7 @@ async function handleAutoWithdraw(request, env) {
       });
     }
 
-    // Solo recuperar si existe un recibo exitoso (0x1) en la cadena
+    // 2. Recuperación normal si ya minó
     if (expectedTxHash) {
       const recoveryReceipt = await waitForBscReceiptSuccess(rpcUrl, expectedTxHash, 3, 1500);
       if (recoveryReceipt.mined && recoveryReceipt.success) {
@@ -2315,12 +2314,25 @@ async function handleAutoWithdraw(request, env) {
         });
       }
     }
-
+    
+    if (expectedTxHash) {
+      return jsonResponse({
+        ok: true,
+        withdrawal_id: withdrawalId,
+        amount,
+        method: WALLET_METHOD,
+        tx_hash: expectedTxHash,
+        status: "processing",
+        balance: round4((await env.DB_CORE.prepare(`SELECT balance FROM users WHERE telegram_id = ?`).bind(telegramId).first())?.balance ?? 0),
+        remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
+      });
+    }
+    
     if (allocatedNonce !== null) {
       await syncHotWalletNonceToChain(env, rpcUrl, hotFromAddr, allocatedNonce).catch(() => {});
     }
 
-   const refundedAt = Date.now();
+    const refundedAt = Date.now();
     await env.DB_LEDGER.prepare(
       `UPDATE withdrawals SET tx_hash = COALESCE(?, tx_hash), status = 'failed', processed_at = ? WHERE withdrawal_id = ?`
     )
@@ -5726,4 +5738,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-}
+  }
