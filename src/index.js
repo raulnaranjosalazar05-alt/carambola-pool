@@ -442,8 +442,9 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/api/wallet/withdraw") {
-      return await handleAutoWithdraw(request, env);
-    }
+    return await handleAutoWithdraw(request, env, ctx);
+   }
+   
     if (request.method === "POST" && url.pathname === "/api/wallet/transfer") {
       return await handleInternalTransfer(request, env);
     }
@@ -780,6 +781,16 @@ async function ensureHouseAdminRefFeesTable(env) {
     )`
   ).run();
   adminRefTableReady = true;
+}
+
+async function ensureStatsProcessedTable(env) {
+  if (!env.DB_HISTORY) return;
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS rounds_stats_processed (
+      round_id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL
+    )`
+  ).run();
 }
 
 async function getHouseProfitSummary(env) {
@@ -1977,7 +1988,7 @@ async function waitForBscReceiptSuccess(rpcUrl, txHash, maxAttempts = 16, delayM
   return { mined: false, success: false, status: null };
 }
 
-async function handleAutoWithdraw(request, env) {
+async function handleAutoWithdraw(request, env, ctx) {
   let body;
   try {
     body = await request.json();
@@ -2246,26 +2257,28 @@ async function handleAutoWithdraw(request, env) {
       }
     }
 
-    try {
-      await notifyIfHotBnbLow(env, `retiro ${withdrawalId}`);
-    } catch {}
+    // 🔧 FIX: Publicamos en el canal en segundo plano sin bloquear la respuesta al móvil
+if (ctx && typeof ctx.waitUntil === "function") {
+  ctx.waitUntil(publishUserWithdrawalToChannel(env, telegramId, amount, destination, finalHash).catch(() => {}));
+  ctx.waitUntil(notifyIfHotBnbLow(env, `retiro ${withdrawalId}`).catch(() => {}));
+} else {
+  publishUserWithdrawalToChannel(env, telegramId, amount, destination, finalHash).catch(() => {});
+  notifyIfHotBnbLow(env, `retiro ${withdrawalId}`).catch(() => {});
+}
 
-    try {
-      await publishUserWithdrawalToChannel(env, telegramId, amount, destination, finalHash);
-    } catch {}
-
-    return jsonResponse({
-      ok: true,
-      withdrawal_id: withdrawalId,
-      amount,
-      method: WALLET_METHOD,
-      tx_hash: finalHash,
-      status: "sent",
-      balance: balAfter,
-      remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
-    });
-    } catch (err) {
-    const errMsg = String(err?.message || "fallo RPC");
+// Respondemos al móvil INMEDIATAMENTE
+return jsonResponse({
+  ok: true,
+  withdrawal_id: withdrawalId,
+  amount,
+  method: WALLET_METHOD,
+  tx_hash: finalHash,
+  status: "sent",
+  balance: balAfter,
+  remaining_24h: round4(Math.max(0, DAILY_WITHDRAW_LIMIT_24H - usedAfterInsert)),
+});
+} catch (err) {
+const errMsg = String(err?.message || "fallo RPC");
 
     // 1. Si tardó en minar, lo dejamos en 'processing'
     if (expectedTxHash && err?.code === "PENDING_ON_CHAIN_TIMEOUT") {
@@ -2593,19 +2606,20 @@ async function handleInternalTransfer(request, env) {
         now
       )
       .run();
-  } catch {
-    await refundUserBalanceWithRetry(
-      env.DB_CORE,
-      env,
-      senderId,
-      totalDebit,
-      transferId
-    );
-    return jsonResponse(
-      { ok: false, error: "No se pudo completar la transferencia en este momento. Tu saldo sigue disponible." },
-      500
-    );
-  }
+  } catch (err) {
+  console.error("Error en reserva ledger (transferencia):", err);
+  await refundUserBalanceWithRetry(
+    env.DB_CORE,
+    env,
+    senderId,
+    totalDebit,
+    transferId
+  );
+  return jsonResponse(
+    { ok: false, error: "No se pudo completar la transferencia en este momento. Tu saldo sigue disponible." },
+    500
+  );
+}
 
   // 3) Comprobar el total acumulado ya incluyendo esta reserva
   const usedAfterReserve = await getTransferred24h(env.DB_LEDGER, senderId, now);
@@ -3876,30 +3890,39 @@ async function settleRound(round, env, allowResumeSettling = false, ctx = null) 
       await runBatchedInChunks(env.DB_LEDGER, ledgerStatements, 50);
     }
 
-    const statsStatements = [];
-    for (const [uid, st] of userStatsDelta.entries()) {
-      statsStatements.push(
-        env.DB_HISTORY.prepare(
-          `INSERT INTO user_stats (telegram_id, total_bets, total_wins, total_wagered, total_won, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(telegram_id) DO UPDATE SET
-             total_bets = total_bets + excluded.total_bets,
-             total_wins = total_wins + excluded.total_wins,
-             total_wagered = ROUND(total_wagered + excluded.total_wagered, 4),
-             total_won = ROUND(total_won + excluded.total_won, 4),
-             updated_at = excluded.updated_at`
-        ).bind(uid, st.bets, st.wins, ttToNum4(st.wageredTt), ttToNum4(st.wonTt), settledAt)
-      );
-    }
+    // 🛡️ B18: Verificamos si esta ronda ya fue procesada en las estadísticas
+await ensureStatsProcessedTable(env);
+const statsCheck = await env.DB_HISTORY.prepare(
+  `INSERT OR IGNORE INTO rounds_stats_processed (round_id, created_at) VALUES (?, ?)`
+).bind(round.round_id, settledAt).run();
 
-    if (adminRefStatements.length > 0) {
-      await runBatchedInChunks(env.DB_HISTORY, adminRefStatements, 50);
-    }
+const isNewStatsRound = (statsCheck?.meta?.changes ?? 0) > 0;
 
-    if (statsStatements.length > 0) {
-      await runBatchedInChunks(env.DB_HISTORY, statsStatements, 50);
-    }
+if (isNewStatsRound) {
+  const statsStatements = [];
+  for (const [uid, st] of userStatsDelta.entries()) {
+    statsStatements.push(
+      env.DB_HISTORY.prepare(
+        `INSERT INTO user_stats (telegram_id, total_bets, total_wins, total_wagered, total_won, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(telegram_id) DO UPDATE SET
+           total_bets = total_bets + excluded.total_bets,
+           total_wins = total_wins + excluded.total_wins,
+           total_wagered = ROUND(total_wagered + excluded.total_wagered, 4),
+           total_won = ROUND(total_won + excluded.total_won, 4),
+           updated_at = excluded.updated_at`
+      ).bind(uid, st.bets, st.wins, ttToNum4(st.wageredTt), ttToNum4(st.wonTt), settledAt)
+    );
   }
+  if (statsStatements.length > 0) {
+    await runBatchedInChunks(env.DB_HISTORY, statsStatements, 50);
+  }
+}
+
+if (adminRefStatements.length > 0) {
+  await runBatchedInChunks(env.DB_HISTORY, adminRefStatements, 50);
+  }
+}
 
   await env.DB_HISTORY.prepare(
     `INSERT OR IGNORE INTO round_history
@@ -4379,21 +4402,21 @@ function renderMiniAppHtml(env) {
     .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
    .badge { 
   display: inline-block; 
-  background: #064e3b; /* Verde muy oscuro (Emerald 900) */
-  color: #34d399; /* Verde brillante (Emerald 400) */
-  border: 1px solid #10b981; /* Borde verde medio (Emerald 500) */
+  background: #08fd95; /* Fondo verde muy claro (casi blanco) */
+  color: #047857; /* Texto verde oscuro fuerte (Emerald 700) */
+  border: 2px solid #10b981; /* Borde verde grueso y fuerte */
   padding: 5px 12px; 
   border-radius: 999px; 
   font-size: 12px; 
-  font-weight: 700; 
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.3); 
+  font-weight: 800; /* Letra más gruesa */
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.4); 
 }
 
 .locked { 
-  background: #7f1d1d; /* Rojo muy oscuro (Red 900) - Igual de oscuro que el verde */
-  color: #f87171; /* Rojo brillante (Red 400) - Igual de brillante que el verde */
-  border: 1px solid #ef4444; /* Borde rojo medio (Red 500) - Igual que el verde */
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.3); /* Mismo brillo (0.3) pero en rojo */
+  background: #f9a0ca; /* Fondo rojo muy claro (casi blanco) */
+  color: #b91c1c; /* Texto rojo oscuro fuerte (Red 700) */
+  border: 2px solid #ef4444; /* Borde rojo grueso y fuerte */
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.4); 
 }
     .balance-chip { background: #0f1726; border: 1px solid #2b3e63; padding: 5px 11px; border-radius: 999px; font-weight: 700; font-size: 13px; color: #93c5fd; }
     .tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0 12px; }
@@ -4570,7 +4593,7 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #4ade80; 
+  background-color: #047857; 
   animation: pulse-green 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
@@ -4587,7 +4610,7 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #f87171; 
+  background-color: #b91c1c; 
   animation: pulse-red 2s infinite; 
   vertical-align: middle;
   margin-right: 4px;
@@ -4746,9 +4769,6 @@ function renderMiniAppHtml(env) {
   </nav>
 
  <script>
-    window.onerror = function(msg, url, line, col, error) {
-      alert("🚨 ERROR EN LÍNEA " + line + ": " + msg);
-    };
     const tg = window.Telegram && window.Telegram.WebApp;
     const initData = (tg && tg.initData) || "";
     function getFreshInitData() {
@@ -5491,8 +5511,8 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         const statusHtml = renderStatusIcon(d.status);
         return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>+' + fmtNum(d.amount) + " " + esc(d.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullTx ? '<div style="font-size:2px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
-               '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
+               (fullTx ? '<div style="font-size:6px;color:#94a3b8;word-break:break-all;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") +
+               '<div style="font-size:6px;color:#94a3b8;">' + formatDateTime(d.created_at) + "</div></div>";
       }).join("");
     }
 
@@ -5505,9 +5525,9 @@ if (typeof data.user.remaining_transfer_24h === "number") {
         const statusHtml = renderStatusIcon(w.status);
         return '<div style="padding:4px 0;border-bottom:1px solid #1e2d48;">' +
                '<strong>-' + fmtNum(w.amount) + " " + esc(w.method || "USDT BEP20") + "</strong> " + statusHtml + 
-               (fullDest ? '<div style="font-size:9px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") + 
-               (fullTx ? '<div style="font-size:2px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") + 
-               '<div style="font-size:9px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
+               (fullDest ? '<div style="font-size:6px;color:#94a3b8;word-break:break-all;font-family:monospace;user-select:all;">Destino: ' + esc(fullDest) + "</div>" : "") +
+               (fullTx ? '<div style="font-size:6px;color:#94a3b8;word-break:break-all;font-family:monospace;user-select:all;">txHash: ' + esc(fullTx) + "</div>" : "") +
+               '<div style="font-size:6px;color:#94a3b8;">' + formatDateTime(w.created_at) + "</div></div>";
       }).join("");
     }
 
@@ -5715,13 +5735,20 @@ if (!destination.startsWith("0x") || destination.length !== 42) {
     await refreshState(false, false);
     loadWalletHistory();
   } catch (e) {
-  // Si la red tarda en responder, es probable que la transacción ya esté en curso
-  setWalletFeedback("⏳ Se está procesando tu retiro. Revisa el historial en unos minutos.", "#fbbf24", 5000);
-  setTimeout(() => refreshState(false, false), 3000); // 👈 Refrescamos saldo e historial
+  setWalletFeedback("⏳ Procesando en la red... No cierres la app.", "#fbbf24", 8000);
+  setTimeout(() => refreshState(false, false), 3000);
+  // Mantenemos el botón bloqueado un poco más para evitar doble clic
+  setTimeout(() => {
+    btn.disabled = false;
+    btn.textContent = "Solicitar retiro automático";
+  }, 6000);
 } finally {
-  btn.disabled = false;
-  btn.textContent = "Solicitar retiro automático";
+  // Si NO hubo error (éxito), lo reactivamos normal
+  if (!document.getElementById("wallet-feedback").textContent.includes("⏳")) {
+    btn.disabled = false;
+    btn.textContent = "Solicitar retiro automático";
   }
+}
 };
 
 document.getElementById("btn-transfer").onclick = async function () {
@@ -5786,4 +5813,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-}
+  }
