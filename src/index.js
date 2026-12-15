@@ -1552,7 +1552,6 @@ if (socialRow.length > 0) {
     `• <b>Depósitos:</b> mínimo <b>1 USDT</b> acreditado automáticamente por HASH.\n` +
     `• <b>Retiros:</b> de <b>5 a 50 USDT</b> por operación, comisión del <b>1%</b> y límite máximo de <b>150 USDT en 24 horas</b>.\n` +
     `• <b>Transferencias internas:</b> de <b>1 a 50 USDT</b> por operación, comisión del <b>1%</b> aplicable al remitente y límite máximo de <b>150 USDT en 24 horas</b>.\n\n` +
-    `🔐 Cada ronda se resuelve mediante un sistema criptográfico de generación aleatoria (SHA-256).\n\n` +
     `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
 
     await sendTelegramMessage(env.BOT_TOKEN, {
@@ -5813,4 +5812,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-  }
+    }
