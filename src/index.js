@@ -4582,37 +4582,35 @@ function renderMiniAppHtml(env) {
       font-weight: 800;
     }
   @keyframes pulse-green {
-  0% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.3; transform: scale(0.8); }
-  100% { opacity: 1; transform: scale(1); }
+  0%   { opacity: 1;   transform: scale(1);    box-shadow: 0 0 8px 2px #00ff88; }
+  100% { opacity: 0.6; transform: scale(0.95); box-shadow: 0 0 2px 1px #00ff88; }
 }
 
 .dot-pulse {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background-color: #08fd95; 
-  animation: pulse-green 3s infinite; 
+  background-color: #047857;
+  animation: pulse-green 0.5s ease-in-out infinite alternate;
   vertical-align: middle;
-  margin-right: 4px;
+  margin-right: 5px;
 }
 
 @keyframes pulse-red {
-  0% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.3; transform: scale(0.8); }
-  100% { opacity: 1; transform: scale(1); }
+  0%   { opacity: 1;   transform: scale(1);    box-shadow: 0 0 8px 2px #ff2d95; }
+  100% { opacity: 0.6; transform: scale(0.95); box-shadow: 0 0 2px 1px #ff2d95; }
 }
 
 .dot-pulse-red {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background-color: #f94d95; 
-  animation: pulse-red 3s infinite; 
+  background-color: #b91c1c;
+  animation: pulse-red 0.5s ease-in-out infinite alternate;
   vertical-align: middle;
-  margin-right: 4px;
+  margin-right: 5px;
 }
 
   #round-info {
