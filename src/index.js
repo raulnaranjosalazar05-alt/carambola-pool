@@ -4592,8 +4592,8 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #047857; 
-  animation: pulse-green 2s infinite; 
+  background-color: #08fd95; 
+  animation: pulse-green 3s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -4609,8 +4609,8 @@ function renderMiniAppHtml(env) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: #b91c1c; 
-  animation: pulse-red 2s infinite; 
+  background-color: #f94d95; 
+  animation: pulse-red 3s infinite; 
   vertical-align: middle;
   margin-right: 4px;
 }
@@ -5812,4 +5812,4 @@ if (isNaN(amount) || amount <= 0) {
   </script>
 </body>
 </html>`;
-    }
+}
