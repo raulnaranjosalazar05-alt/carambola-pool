@@ -93,7 +93,7 @@ const VALID_SELECTIONS = {
 
 const MIN_BET_AMOUNT = 0.1;
 const MIN_DEPOSIT_AMOUNT = 1.0;
-const MIN_WITHDRAW_AMOUNT = 5.0;
+const MIN_WITHDRAW_AMOUNT = 2.0;
 const MAX_WITHDRAW_AMOUNT = 50.0;
 const DAILY_WITHDRAW_LIMIT_24H = 150.0;
 const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
@@ -1550,7 +1550,7 @@ if (socialRow.length > 0) {
     `• Las comisiones se suman automáticamente a tu saldo al liquidarse cada ronda.\n\n` +
     `💳 <b>Billetera USDT BEP20 (BSC):</b>\n` +
     `• <b>Depósitos:</b> mínimo <b>1 USDT</b> acreditado automáticamente por HASH.\n` +
-    `• <b>Retiros:</b> de <b>5 a 50 USDT</b> por operación, comisión del <b>1%</b> y límite máximo de <b>150 USDT en 24 horas</b>.\n` +
+    `• <b>Retiros:</b> de <b>2 a 50 USDT</b> por operación, comisión del <b>1%</b> y límite máximo de <b>150 USDT en 24 horas</b>.\n` +
     `• <b>Transferencias internas:</b> de <b>1 a 50 USDT</b> por operación, comisión del <b>1%</b> aplicable al remitente y límite máximo de <b>150 USDT en 24 horas</b>.\n\n` +
     `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
 
@@ -4246,20 +4246,27 @@ async function cleanupExpiredHousePanels(env) {
   if (!env.DB_HISTORY) return;
   await ensureHousePanelsTable(env);
   const now = Date.now();
-  const expired = await env.DB_HISTORY.prepare(
-    `SELECT panel_key, chat_id, message_id FROM house_admin_panels WHERE expires_at <= ?`
-  )
-    .bind(now)
-    .all();
+  
+  // Reintentar el SELECT si es error transitorio
+  let expired;
+  try {
+    expired = await retryQuietly(() =>
+      env.DB_HISTORY.prepare(
+        `SELECT panel_key, chat_id, message_id FROM house_admin_panels WHERE expires_at <= ?`
+      ).bind(now).all(),
+      3, 500
+    );
+  } catch (e) {
+    console.error("cleanupExpiredHousePanels: SELECT falló tras reintentos:", e);
+    return; // salir sin romper el cron
+  }
 
   const rows = expired?.results || [];
   for (const row of rows) {
     await deleteTelegramMessage(env.BOT_TOKEN, row.chat_id, row.message_id);
     await env.DB_HISTORY.prepare(
       `DELETE FROM house_admin_panels WHERE panel_key = ?`
-    )
-      .bind(row.panel_key)
-      .run();
+    ).bind(row.panel_key).run().catch(() => {}); // si el DELETE falla, se limpiará en el próximo ciclo
   }
 }
 
@@ -4592,7 +4599,7 @@ function renderMiniAppHtml(env) {
   height: 11px;
   border-radius: 50%;
   background-color: #047857;
-  animation: pulse-green 0.5s ease-in-out infinite alternate;
+  animation: pulse-green 2s ease-in-out infinite alternate;
   vertical-align: middle;
   margin-right: 5px;
 }
@@ -4608,7 +4615,7 @@ function renderMiniAppHtml(env) {
   height: 11px;
   border-radius: 50%;
   background-color: #b91c1c;
-  animation: pulse-red 0.5s ease-in-out infinite alternate;
+  animation: pulse-red 2s ease-in-out infinite alternate;
   vertical-align: middle;
   margin-right: 5px;
 }
@@ -4682,7 +4689,7 @@ function renderMiniAppHtml(env) {
     </div>
 
     <div id="form-withdraw" style="display:none;">
-      <div class="fixed-method">Mín. 5 - Máx. 50 USDT • Comisión 1%</div>
+      <div class="fixed-method">Mín. 2 - Máx. 50 USDT • Comisión 1%</div>
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: Cargando...</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
       <input id="wdr-dest" type="text" placeholder="Wallet de destino 0x... (42 caracteres)" />
