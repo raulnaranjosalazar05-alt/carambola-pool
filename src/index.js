@@ -5047,7 +5047,7 @@ function renderMiniAppHtml(env) {
         <button id="btn-copy-addr" type="button" class="btn-copy">Copiar</button>
       </div>
       <input id="dep-ref" type="text" placeholder="txHash de la transacción 0x... (66 caracteres)" />
-      <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito automático</button>
+      <button id="btn-deposit" type="button" class="btn-sec">Acreditar depósito instantáneo</button>
     </div>
 
     <div id="form-withdraw" style="display:none;">
@@ -5055,7 +5055,7 @@ function renderMiniAppHtml(env) {
       <p id="limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: Cargando...</p>
       <input id="wdr-amount" type="text" inputmode="decimal" placeholder="Monto a retirar" />
       <input id="wdr-dest" type="text" placeholder="Wallet de destino 0x... (42 caracteres)" />
-      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro automático</button>
+      <button id="btn-withdraw" type="button" class="btn-sec">Solicitar retiro instantáneo</button>
     </div>
 
     <div id="form-transfer" style="display:none;">
@@ -5063,7 +5063,7 @@ function renderMiniAppHtml(env) {
       <p id="trf-limit-24h-info" class="limit-24h-sky">Disponible en 24 horas: Cargando...</p>
       <input id="trf-amount" type="text" inputmode="decimal" placeholder="Monto a transferir" />
       <input id="trf-recipient" type="text" inputmode="numeric" placeholder="ID de Telegram del destinatario" />
-      <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia automática</button>
+      <button id="btn-transfer" type="button" class="btn-sec">Enviar transferencia interna</button>
     </div>
 
     <div id="wallet-feedback" class="status-msg"></div>
@@ -6022,13 +6022,13 @@ const tx_reference = document.getElementById("dep-ref").value.trim();
 if (!tx_reference) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Por favor, ingresa el txHash.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Acreditar depósito con txHash"; 
+  btn.textContent = "Acreditar depósito instantáneo"; 
   return;
 }
 if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> txHash inválido. Debe empezar por 0x y tener 66 caracteres.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Acreditar depósito con txHash"; 
+  btn.textContent = "Acreditar depósito instantáneo"; 
   return;
 }
 
@@ -6053,7 +6053,7 @@ if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
     setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Error de conexión. Revisa tu internet e inténtalo de nuevo.', "#fca5a5", 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Acreditar depósito con txHash";
+    btn.textContent = "Acreditar depósito instantáneo";
   }
 };
 
