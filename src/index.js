@@ -803,7 +803,16 @@ async function ensureCollaboratorsTables(env) {
       total_earned_at_start REAL NOT NULL,
       total_paid REAL DEFAULT 0,
       started_at INTEGER NOT NULL,
-      active INTEGER DEFAULT 1
+      active INTEGER DEFAULT 1,
+      rounds_count_start INTEGER DEFAULT 0,
+      rounds_volume_start REAL DEFAULT 0,
+      rounds_commission_start REAL DEFAULT 0,
+      withdrawals_count_start INTEGER DEFAULT 0,
+      withdrawals_volume_start REAL DEFAULT 0,
+      withdrawals_commission_start REAL DEFAULT 0,
+      transfers_count_start INTEGER DEFAULT 0,
+      transfers_volume_start REAL DEFAULT 0,
+      transfers_commission_start REAL DEFAULT 0
     )`
   ).run();
   await env.DB_HISTORY.prepare(
@@ -815,6 +824,22 @@ async function ensureCollaboratorsTables(env) {
       created_at INTEGER NOT NULL
     )`
   ).run();
+
+  // Migración para DBs existentes: añadir columnas nuevas si no existen
+  const migrations = [
+    "ALTER TABLE collaborators ADD COLUMN rounds_count_start INTEGER DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN rounds_volume_start REAL DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN rounds_commission_start REAL DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN withdrawals_count_start INTEGER DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN withdrawals_volume_start REAL DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN withdrawals_commission_start REAL DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN transfers_count_start INTEGER DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN transfers_volume_start REAL DEFAULT 0",
+    "ALTER TABLE collaborators ADD COLUMN transfers_commission_start REAL DEFAULT 0",
+  ];
+  for (const sql of migrations) {
+    await env.DB_HISTORY.prepare(sql).run().catch(() => {});
+  }
 }
 
 async function isCollaborator(env, telegramId) {
@@ -1326,55 +1351,43 @@ async function handleCollaboratorCommand(chatId, telegramId, env) {
     return;
   }
 
-  const s = await getHouseProfitSummary(env);
-  const profitSinceStart = round4(s.totalEarned - colab.total_earned_at_start);
-  const grossCommission = round4(profitSinceStart * colab.commission_pct);
-  const totalPaid = round4(colab.total_paid);
-  const pending = round4(Math.max(0, grossCommission - totalPaid));
+const roundsCountDelta = s.detail.rounds.count - Number(colab.rounds_count_start || 0);
+const roundsVolumeDelta = round4(s.detail.rounds.volume - Number(colab.rounds_volume_start || 0));
+const roundsCommissionDelta = round4(s.detail.rounds.commission - Number(colab.rounds_commission_start || 0));
 
-  const paymentsRes = await env.DB_HISTORY.prepare(
-    `SELECT amount, tx_hash, created_at FROM collaborator_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
-  ).bind(Number(telegramId)).all();
-  const payments = paymentsRes.results || [];
+const wdrCountDelta = s.detail.withdrawals.count - Number(colab.withdrawals_count_start || 0);
+const wdrVolumeDelta = round4(s.detail.withdrawals.volume - Number(colab.withdrawals_volume_start || 0));
+const wdrCommissionDelta = round4(s.detail.withdrawals.commission - Number(colab.withdrawals_commission_start || 0));
 
-  const startedDate = new Date(colab.started_at).toLocaleDateString("es-ES", {
-    day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
-  });
+const trfCountDelta = s.detail.transfers.count - Number(colab.transfers_count_start || 0);
+const trfVolumeDelta = round4(s.detail.transfers.volume - Number(colab.transfers_volume_start || 0));
+const trfCommissionDelta = round4(s.detail.transfers.commission - Number(colab.transfers_commission_start || 0));
 
-  const paymentsText = payments.length > 0
-    ? payments.map((p) => {
-        const d = new Date(p.created_at).toLocaleDateString("es-ES", {
-          day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
-        });
-        return `   • ${d} → <b>${Number(p.amount).toFixed(4)} USDT</b>\n     <code>${escapeHtml(p.tx_hash)}</code>`;
-      }).join("\n")
-    : "   • Sin pagos registrados";
-
-  const text = [
-    "💰 <b>Panel de Colaborador — Carambola Pool</b>",
-    "",
-    `👤 <b>${escapeHtml(colab.name || "Colaborador")}</b>`,
-    `🆔 <code>${colab.telegram_id}</code>`,
-    `📅 Inicio: ${startedDate}`,
-    `💼 Comisión: <b>${(colab.commission_pct * 100).toFixed(2)}%</b> sobre ganancia casa`,
-    "",
-    "📊 <b>Ganancia de la casa (desde tu inicio):</b>",
-    `   • Rondas: ${s.detail.rounds.count} · vol <b>${s.detail.rounds.volume.toFixed(2)} USDT</b> · ganancia <b>${s.detail.rounds.commission.toFixed(4)}</b>`,
-    `   • Retiros: ${s.detail.withdrawals.count} · vol <b>${s.detail.withdrawals.volume.toFixed(2)} USDT</b> · comisión <b>${s.detail.withdrawals.commission.toFixed(4)}</b>`,
-    `   • Transferencias: ${s.detail.transfers.count} · vol <b>${s.detail.transfers.volume.toFixed(2)} USDT</b> · comisión <b>${s.detail.transfers.commission.toFixed(4)}</b>`,
-    `   • ─────────────────────────`,
-    `   • Total de ganancia de la casa: <b>${s.totalEarned.toFixed(4)} USDT</b>`,
-    "",
-    "💵 <b>Tu comisión:</b>",
-    `   • Generada: <b>${grossCommission.toFixed(4)} USDT</b>`,
-    `   • Ya pagado: ${totalPaid.toFixed(4)} USDT`,
-    `   • Pendiente: <b>${pending.toFixed(4)} USDT</b>`,
-    "",
-    "🧾 <b>Historial de pagos:</b>",
-    paymentsText,
-    "",
-    "ℹ️ <i>Los referidos N1 y N2 generan comisiones automáticas (2.5%) en tu saldo de la Mini App. Ese ingreso es EXTRA.</i>",
-  ].join("\n");
+const text = [
+  "💰 <b>Panel de Colaborador — Carambola Pool</b>",
+  "",
+  `👤 <b>${escapeHtml(colab.name || "Colaborador")}</b>`,
+  `🆔 <code>${colab.telegram_id}</code>`,
+  `📅 Inicio: ${startedDate}`,
+  `💼 Comisión: <b>${(colab.commission_pct * 100).toFixed(2)}%</b> sobre ganancia de la casa`,
+  "",
+  "📊 <b>Ganancia de la casa (desde tu inicio):</b>",
+  `   • Rondas: ${roundsCountDelta} · vol <b>${roundsVolumeDelta.toFixed(2)} USDT</b> · ganancia <b>${roundsCommissionDelta.toFixed(4)}</b>`,
+  `   • Retiros: ${wdrCountDelta} · vol <b>${wdrVolumeDelta.toFixed(2)} USDT</b> · comisión <b>${wdrCommissionDelta.toFixed(4)}</b>`,
+  `   • Transferencias: ${trfCountDelta} · vol <b>${trfVolumeDelta.toFixed(2)} USDT</b> · comisión <b>${trfCommissionDelta.toFixed(4)}</b>`,
+  `   ───────────────────────────`,
+  `   • Ganancia total de la casa: <b>${s.totalEarned.toFixed(4)} USDT</b>`,
+  "",
+  "💵 <b>Tu comisión:</b>",
+  `   • Generada: <b>${grossCommission.toFixed(4)} USDT</b>`,
+  `   • Ya pagado: ${totalPaid.toFixed(4)} USDT`,
+  `   • Pendiente: <b>${pending.toFixed(4)} USDT</b>`,
+  "",
+  "🧾 <b>Historial de pagos:</b>",
+  paymentsText,
+  "",
+  "ℹ️ <i>Los referidos N1 y N2 generan comisiones automáticas (2.5%) en tu saldo de la Mini App. Ese ingreso es EXTRA.</i>",
+].join("\n");
 
   await sendTelegramMessage(env.BOT_TOKEN, {
     chat_id: chatId,
@@ -1425,9 +1438,18 @@ async function handleRegisterCollaborator(chatId, text, env) {
   const pct = pctRaw / 100;
 
   await env.DB_HISTORY.prepare(
-    `INSERT INTO collaborators (telegram_id, name, commission_pct, total_earned_at_start, total_paid, started_at, active)
-     VALUES (?, ?, ?, ?, 0, ?, 1)`
-  ).bind(collabId, name, pct, s.totalEarned, now).run();
+  `INSERT INTO collaborators
+   (telegram_id, name, commission_pct, total_earned_at_start, total_paid, started_at, active,
+    rounds_count_start, rounds_volume_start, rounds_commission_start,
+    withdrawals_count_start, withdrawals_volume_start, withdrawals_commission_start,
+    transfers_count_start, transfers_volume_start, transfers_commission_start)
+   VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+).bind(
+  collabId, name, pct, s.totalEarned, now,
+  s.detail.rounds.count, s.detail.rounds.volume, s.detail.rounds.commission,
+  s.detail.withdrawals.count, s.detail.withdrawals.volume, s.detail.withdrawals.commission,
+  s.detail.transfers.count, s.detail.transfers.volume, s.detail.transfers.commission
+).run();
 
   await sendTelegramMessage(env.BOT_TOKEN, {
     chat_id: chatId,
@@ -1436,7 +1458,7 @@ async function handleRegisterCollaborator(chatId, text, env) {
       "",
       `👤 <b>${escapeHtml(name)}</b>`,
       `🆔 <code>${collabId}</code>`,
-      `💼 ${(pct * 100).toFixed(2)}% sobre ganancia casa`,
+      `💼 ${(pct * 100).toFixed(2)}% sobre ganancia de la casa`,
       `📸 Snapshot inicial: <b>${s.totalEarned.toFixed(4)} USDT</b>`,
       "",
       "El colaborador puede usar <code>/colaborador</code> para ver sus estadísticas.",
