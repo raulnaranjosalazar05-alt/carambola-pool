@@ -5001,7 +5001,7 @@ function renderMiniAppHtml(env) {
       <span id="round-gain-main"></span>
     </div>
     <h1 style="margin-top:10px;">Carambola Pool</h1>
-    <p id="round-info"><span style="color:#60a5fa;">⟳</span> Conectando... <span style="color:#fbbf24;">⧗</span> Esperando ronda...</p>
+    <p id="round-info"><span style="color:#60a5fa;">⟳</span> Conectando...</p>
     <p id="tg-user">Sesión: cargando...</p>
   </div>
 
