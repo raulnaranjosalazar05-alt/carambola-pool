@@ -1621,7 +1621,7 @@ try {
       const profitSinceStart = round4(s.totalEarned - c.total_earned_at_start);
       const gross = round4(profitSinceStart * c.commission_pct);
       const pend = round4(Math.max(0, gross - round4(c.total_paid)));
-      lines.push(`   • ${escapeHtml(c.name || "ID " + c.telegram_id)} (${(c.commission_pct * 100).toFixed(1)}%): <b>${pend.toFixed(4)} USDT</b>`);
+      lines.push(`   • ${escapeHtml(c.name || "Colaborador")} · ID <code>${c.telegram_id}</code> (${(c.commission_pct * 100).toFixed(1)}%) — <b>${pend.toFixed(4)} USDT</b>`);
     }
     await sendTelegramMessage(env.BOT_TOKEN, {
       chat_id: chatId,
@@ -6182,5 +6182,5 @@ if (isNaN(amount) || amount <= 0) {
     });
   </script>
 </body>
-</html>`;
+</html>`; 
 }
