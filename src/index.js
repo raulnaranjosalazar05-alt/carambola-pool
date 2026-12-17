@@ -6182,5 +6182,5 @@ if (isNaN(amount) || amount <= 0) {
     });
   </script>
 </body>
-</html>`; 
+</html>`;
 }
