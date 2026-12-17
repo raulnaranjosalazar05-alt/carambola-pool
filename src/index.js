@@ -793,6 +793,39 @@ async function ensureStatsProcessedTable(env) {
   ).run();
 }
 
+async function ensureCollaboratorsTables(env) {
+  if (!env.DB_HISTORY) return;
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS collaborators (
+      telegram_id INTEGER PRIMARY KEY,
+      name TEXT,
+      commission_pct REAL NOT NULL,
+      total_earned_at_start REAL NOT NULL,
+      total_paid REAL DEFAULT 0,
+      started_at INTEGER NOT NULL,
+      active INTEGER DEFAULT 1
+    )`
+  ).run();
+  await env.DB_HISTORY.prepare(
+    `CREATE TABLE IF NOT EXISTS collaborator_payments (
+      payment_id TEXT PRIMARY KEY,
+      telegram_id INTEGER NOT NULL,
+      amount REAL NOT NULL,
+      tx_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`
+  ).run();
+}
+
+async function isCollaborator(env, telegramId) {
+  if (!telegramId || !env.DB_HISTORY) return false;
+  await ensureCollaboratorsTables(env);
+  const row = await env.DB_HISTORY.prepare(
+    `SELECT telegram_id FROM collaborators WHERE telegram_id = ? AND active = 1`
+  ).bind(Number(telegramId)).first();
+  return !!row;
+}
+
 async function getHouseProfitSummary(env) {
   await Promise.all([
     ensureHouseWithdrawalsTable(env),
@@ -802,15 +835,24 @@ async function getHouseProfitSummary(env) {
   ]);
 
   const earnedRow = await env.DB_HISTORY.prepare(
-    `SELECT COALESCE(ROUND(SUM(house_commission), 4), 0) AS total_earned FROM round_history`
+    `SELECT COALESCE(ROUND(SUM(house_commission), 4), 0) AS total_earned,
+            COUNT(*) AS total_count,
+            COALESCE(ROUND(SUM(total_volume), 4), 0) AS total_volume
+     FROM round_history`
   ).first();
 
   const transferFeeRow = await env.DB_HISTORY.prepare(
-    `SELECT COALESCE(ROUND(SUM(fee_amount), 4), 0) AS total_fees FROM house_transfer_fees`
+    `SELECT COALESCE(ROUND(SUM(fee_amount), 4), 0) AS total_fees,
+            COALESCE(ROUND(SUM(transfer_amount), 4), 0) AS total_volume,
+            COUNT(*) AS total_count
+     FROM house_transfer_fees`
   ).first();
 
   const withdrawFeeRow = await env.DB_HISTORY.prepare(
-    `SELECT COALESCE(ROUND(SUM(fee_amount), 4), 0) AS total_wdr_fees FROM house_withdrawal_fees`
+    `SELECT COALESCE(ROUND(SUM(fee_amount), 4), 0) AS total_wdr_fees,
+            COALESCE(ROUND(SUM(gross_amount), 4), 0) AS total_volume,
+            COUNT(*) AS total_count
+     FROM house_withdrawal_fees`
   ).first();
 
   const adminRefRow = await env.DB_HISTORY.prepare(
@@ -829,7 +871,7 @@ async function getHouseProfitSummary(env) {
     `SELECT MAX(created_at) AS last_auto_at FROM house_withdrawals WHERE source = 'auto_daily'`
   ).first();
 
-    const totalEarned = round4(
+  const totalEarned = round4(
     Number(earnedRow?.total_earned || 0) +
     Number(transferFeeRow?.total_fees || 0) +
     Number(withdrawFeeRow?.total_wdr_fees || 0) +
@@ -847,6 +889,23 @@ async function getHouseProfitSummary(env) {
     availableProfit,
     usersBalance,
     lastAutoAt,
+    detail: {
+      rounds: {
+        count: Number(earnedRow?.total_count || 0),
+        volume: round4(earnedRow?.total_volume || 0),
+        commission: round4(earnedRow?.total_earned || 0),
+      },
+      withdrawals: {
+        count: Number(withdrawFeeRow?.total_count || 0),
+        volume: round4(withdrawFeeRow?.total_volume || 0),
+        commission: round4(withdrawFeeRow?.total_wdr_fees || 0),
+      },
+      transfers: {
+        count: Number(transferFeeRow?.total_count || 0),
+        volume: round4(transferFeeRow?.total_volume || 0),
+        commission: round4(transferFeeRow?.total_fees || 0),
+      },
+    },
   };
 }
 
@@ -1253,6 +1312,227 @@ async function runScheduledTasks(event, env, ctx) {
   }
 }
 
+async function handleCollaboratorCommand(chatId, telegramId, env) {
+  await ensureCollaboratorsTables(env);
+  const colab = await env.DB_HISTORY.prepare(
+    `SELECT * FROM collaborators WHERE telegram_id = ? AND active = 1`
+  ).bind(Number(telegramId)).first();
+
+  if (!colab) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: "⚠️ No estás registrado como colaborador.",
+    });
+    return;
+  }
+
+  const s = await getHouseProfitSummary(env);
+  const profitSinceStart = round4(s.totalEarned - colab.total_earned_at_start);
+  const grossCommission = round4(profitSinceStart * colab.commission_pct);
+  const totalPaid = round4(colab.total_paid);
+  const pending = round4(Math.max(0, grossCommission - totalPaid));
+
+  const paymentsRes = await env.DB_HISTORY.prepare(
+    `SELECT amount, tx_hash, created_at FROM collaborator_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 5`
+  ).bind(Number(telegramId)).all();
+  const payments = paymentsRes.results || [];
+
+  const startedDate = new Date(colab.started_at).toLocaleDateString("es-ES", {
+    day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
+  });
+
+  const paymentsText = payments.length > 0
+    ? payments.map((p) => {
+        const d = new Date(p.created_at).toLocaleDateString("es-ES", {
+          day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
+        });
+        return `   • ${d} → <b>${Number(p.amount).toFixed(4)} USDT</b>\n     <code>${escapeHtml(p.tx_hash)}</code>`;
+      }).join("\n")
+    : "   • Sin pagos registrados";
+
+  const text = [
+    "💰 <b>Panel de Colaborador — Carambola Pool</b>",
+    "",
+    `👤 <b>${escapeHtml(colab.name || "Colaborador")}</b>`,
+    `🆔 <code>${colab.telegram_id}</code>`,
+    `📅 Inicio: ${startedDate}`,
+    `💼 Comisión: <b>${(colab.commission_pct * 100).toFixed(2)}%</b> sobre ganancia casa`,
+    "",
+    "📊 <b>Ganancia de la casa (desde tu inicio):</b>",
+    `   • Rondas: ${s.detail.rounds.count} · vol <b>${s.detail.rounds.volume.toFixed(2)} USDT</b> · ganancia <b>${s.detail.rounds.commission.toFixed(4)}</b>`,
+    `   • Retiros: ${s.detail.withdrawals.count} · vol <b>${s.detail.withdrawals.volume.toFixed(2)} USDT</b> · comisión <b>${s.detail.withdrawals.commission.toFixed(4)}</b>`,
+    `   • Transferencias: ${s.detail.transfers.count} · vol <b>${s.detail.transfers.volume.toFixed(2)} USDT</b> · comisión <b>${s.detail.transfers.commission.toFixed(4)}</b>`,
+    `   • ─────────────────────────`,
+    `   • Total de ganancia de la casa: <b>${s.totalEarned.toFixed(4)} USDT</b>`,
+    "",
+    "💵 <b>Tu comisión:</b>",
+    `   • Generada: <b>${grossCommission.toFixed(4)} USDT</b>`,
+    `   • Ya pagado: ${totalPaid.toFixed(4)} USDT`,
+    `   • Pendiente: <b>${pending.toFixed(4)} USDT</b>`,
+    "",
+    "🧾 <b>Historial de pagos:</b>",
+    paymentsText,
+    "",
+    "ℹ️ <i>Los referidos N1 y N2 generan comisiones automáticas (2.5%) en tu saldo de la Mini App. Ese ingreso es EXTRA.</i>",
+  ].join("\n");
+
+  await sendTelegramMessage(env.BOT_TOKEN, {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+  });
+}
+
+async function handleRegisterCollaborator(chatId, text, env) {
+  const parts = text.trim().split(/\s+/);
+  if (parts.length < 3) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: "❌ Uso: <code>/registrar ID pct [nombre]</code>\nEj: <code>/registrar 123456789 10 NaranSal</code>",
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const collabId = Number(parts[1]);
+  const pctRaw = parseFloat(parts[2]);
+  const name = parts.slice(3).join(" ") || `ID ${collabId}`;
+
+  if (!Number.isInteger(collabId) || collabId <= 0) {
+    await sendTelegramMessage(env.BOT_TOKEN, { chat_id: chatId, text: "❌ ID inválido." });
+    return;
+  }
+  if (!Number.isFinite(pctRaw) || pctRaw <= 0 || pctRaw > 100) {
+    await sendTelegramMessage(env.BOT_TOKEN, { chat_id: chatId, text: "❌ Porcentaje inválido (0–100)." });
+    return;
+  }
+
+  await ensureCollaboratorsTables(env);
+  const existing = await env.DB_HISTORY.prepare(
+    `SELECT telegram_id FROM collaborators WHERE telegram_id = ?`
+  ).bind(collabId).first();
+  if (existing) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: `❌ El ID <code>${collabId}</code> ya está registrado.`,
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const s = await getHouseProfitSummary(env);
+  const now = Date.now();
+  const pct = pctRaw / 100;
+
+  await env.DB_HISTORY.prepare(
+    `INSERT INTO collaborators (telegram_id, name, commission_pct, total_earned_at_start, total_paid, started_at, active)
+     VALUES (?, ?, ?, ?, 0, ?, 1)`
+  ).bind(collabId, name, pct, s.totalEarned, now).run();
+
+  await sendTelegramMessage(env.BOT_TOKEN, {
+    chat_id: chatId,
+    text: [
+      "✅ <b>Colaborador registrado</b>",
+      "",
+      `👤 <b>${escapeHtml(name)}</b>`,
+      `🆔 <code>${collabId}</code>`,
+      `💼 ${(pct * 100).toFixed(2)}% sobre ganancia casa`,
+      `📸 Snapshot inicial: <b>${s.totalEarned.toFixed(4)} USDT</b>`,
+      "",
+      "El colaborador puede usar <code>/colaborador</code> para ver sus estadísticas.",
+    ].join("\n"),
+    parse_mode: "HTML",
+  });
+}
+
+async function handlePayCollaborator(chatId, text, env) {
+  const parts = text.trim().split(/\s+/);
+  if (parts.length < 3) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: "❌ Uso: <code>/pagar ID txHash</code>\nEj: <code>/pagar 123456789 0xabc...</code>",
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const collabId = Number(parts[1]);
+  const txHash = parts[2].trim();
+
+  if (!Number.isInteger(collabId) || collabId <= 0) {
+    await sendTelegramMessage(env.BOT_TOKEN, { chat_id: chatId, text: "❌ ID inválido." });
+    return;
+  }
+  if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+    await sendTelegramMessage(env.BOT_TOKEN, { chat_id: chatId, text: "❌ txHash inválido (0x + 64 hex)." });
+    return;
+  }
+
+  await ensureCollaboratorsTables(env);
+  const colab = await env.DB_HISTORY.prepare(
+    `SELECT * FROM collaborators WHERE telegram_id = ? AND active = 1`
+  ).bind(collabId).first();
+  if (!colab) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: `❌ El ID <code>${collabId}</code> no es colaborador activo.`,
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const usedTx = await env.DB_HISTORY.prepare(
+    `SELECT payment_id FROM collaborator_payments WHERE tx_hash = ?`
+  ).bind(txHash).first();
+  if (usedTx) {
+    await sendTelegramMessage(env.BOT_TOKEN, { chat_id: chatId, text: "❌ Ese txHash ya fue registrado." });
+    return;
+  }
+
+  const s = await getHouseProfitSummary(env);
+  const profitSinceStart = round4(s.totalEarned - colab.total_earned_at_start);
+  const grossCommission = round4(profitSinceStart * colab.commission_pct);
+  const totalPaid = round4(colab.total_paid);
+  const pending = round4(Math.max(0, grossCommission - totalPaid));
+
+  if (pending <= 0) {
+    await sendTelegramMessage(env.BOT_TOKEN, {
+      chat_id: chatId,
+      text: `ℹ️ Sin pago pendiente para <code>${collabId}</code>.`,
+      parse_mode: "HTML",
+    });
+    return;
+  }
+
+  const paymentId = `CPAY_${collabId}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+  const now = Date.now();
+
+  await env.DB_HISTORY.batch([
+    env.DB_HISTORY.prepare(
+      `INSERT INTO collaborator_payments (payment_id, telegram_id, amount, tx_hash, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).bind(paymentId, collabId, pending, txHash, now),
+    env.DB_HISTORY.prepare(
+      `UPDATE collaborators SET total_paid = ROUND(total_paid + ?, 4) WHERE telegram_id = ?`
+    ).bind(pending, collabId),
+  ]);
+
+  await sendTelegramMessage(env.BOT_TOKEN, {
+    chat_id: chatId,
+    text: [
+      "✅ <b>Pago registrado</b>",
+      "",
+      `👤 <b>${escapeHtml(colab.name || "ID " + collabId)}</b>`,
+      `🆔 <code>${collabId}</code>`,
+      `💵 Monto: <b>${pending.toFixed(4)} USDT</b>`,
+      `🔗 txHash: <code>${escapeHtml(txHash)}</code>`,
+      "",
+      "El colaborador puede verificarlo en <code>/colaborador</code>.",
+    ].join("\n"),
+    parse_mode: "HTML",
+  });
+}
+
 async function handleAdminHouseCommand(chatId, senderId, text, env) {
   if (!isAdmin(env, senderId)) {
     return false;
@@ -1345,6 +1625,16 @@ async function handleAdminHouseCommand(chatId, senderId, text, env) {
     return true;
   }
 
+  if (lower === "/registrar" || lower.startsWith("/registrar ")) {
+  await handleRegisterCollaborator(chatId, trimmed, env);
+  return true;
+}
+
+if (lower === "/pagar" || lower.startsWith("/pagar ")) {
+  await handlePayCollaborator(chatId, trimmed, env);
+  return true;
+}
+
   return false;
 }
 
@@ -1422,25 +1712,40 @@ async function handleTelegramUpdate(update, env) {
   const rawText = typeof msg.text === "string" ? msg.text.trim() : "";
   const lowerText = rawText.toLowerCase();
   const isStartCommand = lowerText === "/start" || lowerText.startsWith("/start ");
-  const isAllowedAdminCommand =
-    isAdminUser && (isStartCommand || lowerText === "/casa" || lowerText === "/retiro");
+const isAdminHouseCmd =
+  isAdminUser && (
+    lowerText === "/casa" ||
+    lowerText === "/retiro" ||
+    lowerText === "/registrar" ||
+    lowerText.startsWith("/registrar ") ||
+    lowerText === "/pagar" ||
+    lowerText.startsWith("/pagar ")
+  );
+const isCollaboratorUser = await isCollaborator(env, telegramId);
+const isCollaboratorCmd = isCollaboratorUser && lowerText === "/colaborador";
 
-  if (isAdminUser && !isAllowedAdminCommand) {
-    await touchHousePanel(env, chatId, telegramId);
-  }
+const isAllowedAdminCommand = isAdminUser && (isStartCommand || isAdminHouseCmd);
 
-  // Borrar cualquier mensaje entrante para mantener limpio el chat del bot
-  await deleteTelegramMessage(env.BOT_TOKEN, chatId, msg.message_id);
-  // Bloquear cualquier cosa que no sea /start para usuarios,
-  // y cualquier cosa distinta a /start, /casa o /retiro para administradores
-  if (!rawText || (!isAdminUser && !isStartCommand) || (isAdminUser && !isAllowedAdminCommand)) {
-    return;
-  }
+if (isAdminUser && !isAllowedAdminCommand) {
+  await touchHousePanel(env, chatId, telegramId);
+}
 
-  if (isAdminUser && (lowerText === "/casa" || lowerText === "/retiro")) {
-    await handleAdminHouseCommand(chatId, telegramId, lowerText, env);
-    return;
-  }
+await deleteTelegramMessage(env.BOT_TOKEN, chatId, msg.message_id);
+
+const shouldProceed = rawText && (isStartCommand || isAdminHouseCmd || isCollaboratorCmd);
+if (!shouldProceed) {
+  return;
+}
+
+if (isAdminHouseCmd) {
+  await handleAdminHouseCommand(chatId, telegramId, rawText.trim(), env);
+  return;
+}
+
+if (isCollaboratorCmd) {
+  await handleCollaboratorCommand(chatId, telegramId, env);
+  return;
+}
 
   const username = typeof user.username === "string" && user.username.trim() ? user.username.trim() : null;
   const firstName = sanitizeDisplayName(user.first_name);
@@ -1549,7 +1854,7 @@ if (socialRow.length > 0) {
     `• <b>Nivel 2 (1.0%):</b> Ganas ese porcentaje del monto total apostado por rondas de los referidos de tus referidos Nivel 1.\n` +
     `• Las comisiones se suman automáticamente a tu saldo al liquidarse cada ronda.\n\n` +
     `💳 <b>Billetera USDT BEP20 (BSC):</b>\n` +
-    `• <b>Depósitos:</b> mínimo <b>1 USDT</b> acreditado automáticamente por HASH.\n` +
+    `• <b>Depósitos:</b> mínimo <b>1 USDT</b> acreditado automáticamente por txHash.\n` +
     `• <b>Retiros:</b> de <b>2 a 50 USDT</b> por operación, comisión del <b>1%</b> y límite máximo de <b>150 USDT en 24 horas</b>.\n` +
     `• <b>Transferencias internas:</b> de <b>1 a 50 USDT</b> por operación, comisión del <b>1%</b> aplicable al remitente y límite máximo de <b>150 USDT en 24 horas</b>.\n\n` +
     `💡 Juega siempre con responsabilidad y solo arriesga lo que estés dispuesto a perder.`;
@@ -4589,35 +4894,37 @@ function renderMiniAppHtml(env) {
       font-weight: 800;
     }
   @keyframes pulse-green {
-  0%   { opacity: 1;   transform: scale(1);    box-shadow: 0 0 8px 2px #00ff88; }
-  100% { opacity: 0.6; transform: scale(0.95); box-shadow: 0 0 2px 1px #00ff88; }
-}
-
-.dot-pulse {
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background-color: #047857;
-  animation: pulse-green 2s ease-in-out infinite alternate;
-  vertical-align: middle;
-  margin-right: 5px;
-}
+      0% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
+      50% { opacity: 0.5; box-shadow: 0 0 0 4px rgba(74, 222, 128, 0); }
+      100% { opacity: 1; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+    }
+    
+    .dot-pulse {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #4ade80;
+      animation: pulse-green 1.5s infinite;
+      vertical-align: middle;
+      margin-right: 4px;
+    }
 
 @keyframes pulse-red {
-  0%   { opacity: 1;   transform: scale(1);    box-shadow: 0 0 8px 2px #ff2d95; }
-  100% { opacity: 0.6; transform: scale(0.95); box-shadow: 0 0 2px 1px #ff2d95; }
+  0% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+  50% { opacity: 0.5; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+  100% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
 }
 
 .dot-pulse-red {
   display: inline-block;
-  width: 11px;
-  height: 11px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background-color: #b91c1c;
-  animation: pulse-red 2s ease-in-out infinite alternate;
+  background-color: #ef4444;
+  animation: pulse-red 1.5s infinite;
   vertical-align: middle;
-  margin-right: 5px;
+  margin-right: 4px;
 }
 
   #round-info {
