@@ -5195,6 +5195,10 @@ function renderMiniAppHtml(env) {
       setTimedText("wallet-feedback", "wallet", msg, color, autoClearMs);
     }
 
+    function setErrorFeedback(setterFn, msg, autoClearMs) {
+      setterFn('<span style="color:#ef4444;font-weight:900;">✖</span> ' + msg, "#fca5a5", autoClearMs || 5000);
+   }
+
     function setRefFeedback(msg, color, autoClearMs) {
       setTimedText("ref-feedback", "ref", msg, color, autoClearMs);
     }
@@ -5957,9 +5961,10 @@ try {
     });
     const data = await res.json();
     if (!data.ok) {
-      setBetFeedback(data.error || "No se pudo procesar la apuesta.", "#fca5a5", 5000);
-      return;
+    setBetFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> ' + (data.error || "No se pudo procesar la apuesta."), "#fca5a5", 5000);
+    return;
     }
+    
     const poolEs = data.pool === "size" ? "Tamaño" : "Color";
     const selMap = { red: "Rojo", blue: "Azul", small: "Pequeño", big: "Grande" };
     const selEs = selMap[data.selection] || data.selection;
@@ -5967,7 +5972,7 @@ try {
     setBetFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Apuesta registrada: ' + poolEs + " → " + selEs + " (" + fmtNum(data.amount) + " USDT)", "#86efac", 5000); 
     await refreshState(true, false);
   } catch (e) {
-    setBetFeedback("Error de conexión. Revisa tu internet e inténtalo de nuevo.", "#fca5a5", 5000);
+  setBetFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Error de conexión. Revisa tu internet e inténtalo de nuevo.', "#fca5a5", 5000);
   } finally {
     btn.disabled = false;
     btn.textContent = "Confirmar apuesta";
@@ -5985,13 +5990,13 @@ const tx_reference = document.getElementById("dep-ref").value.trim();
 if (!tx_reference) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Por favor, ingresa el txHash.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Acreditar depósito automático"; 
+  btn.textContent = "Acreditar depósito"; 
   return;
 }
 if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> txHash inválido. Debe empezar por 0x y tener 66 caracteres.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Acreditar depósito automático"; 
+  btn.textContent = "Acreditar depósito"; 
   return;
 }
 
@@ -6004,19 +6009,20 @@ if (!tx_reference.startsWith("0x") || tx_reference.length !== 66) {
     });
     const data = await res.json();
     if (!data.ok) {
-      setWalletFeedback(data.error || "Error al verificar depósito", "#fca5a5", 5000);
-      return;
+    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> ' + (data.error || "Error al verificar depósito"), "#fca5a5", 5000);
+    return;
     }
+    
     document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
     setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Acreditado +' + fmtNum(data.amount) + " USDT", "#86efac", 5000);
     document.getElementById("dep-ref").value = "";
     await refreshState(false, false);
     loadWalletHistory();
   } catch (e) {
-    setWalletFeedback("Error de conexión. Revisa tu internet e inténtalo de nuevo.", "#fca5a5", 5000);
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Error de conexión. Revisa tu internet e inténtalo de nuevo.', "#fca5a5", 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Acreditar depósito automático";
+    btn.textContent = "Acreditar depósito";
   }
 };
 
@@ -6032,19 +6038,19 @@ const destination = document.getElementById("wdr-dest").value.trim();
 if (isNaN(amount) || amount <= 0) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Solicitar retiro automático"; 
+  btn.textContent = "Solicitar retiro"; 
   return;
 }
 if (!destination) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa la wallet de destino.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Solicitar retiro automático"; 
+  btn.textContent = "Solicitar retiro"; 
   return;
 }
 if (!destination.startsWith("0x") || destination.length !== 42) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Wallet inválida. Debe empezar por 0x y tener 42 caracteres.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Solicitar retiro automático"; // 🔧 B20
+  btn.textContent = "Solicitar retiro"; // 🔧 B20
   return;
 }
 
@@ -6057,9 +6063,10 @@ if (!destination.startsWith("0x") || destination.length !== 42) {
     });
     const data = await res.json();
     if (!data.ok) {
-      setWalletFeedback(data.error || "No se pudo procesar el retiro.", "#fca5a5", 5000);
-      return;
+    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> ' + (data.error || "No se pudo procesar el retiro."), "#fca5a5", 5000);
+    return;
     }
+    
     document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
     const feeWdr = round4(data.amount * 0.01);
     setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Retiro enviado: -' + fmtNum(data.amount) + " USDT (Comisión 1%: -" + fmtNum(feeWdr) + " USDT)", "#86efac", 5000);
@@ -6073,13 +6080,13 @@ if (!destination.startsWith("0x") || destination.length !== 42) {
   // Mantenemos el botón bloqueado un poco más para evitar doble clic
   setTimeout(() => {
     btn.disabled = false;
-    btn.textContent = "Solicitar retiro automático";
+    btn.textContent = "Solicitar retiro";
   }, 6000);
 } finally {
   // Si NO hubo error (éxito), lo reactivamos normal
   if (!document.getElementById("wallet-feedback").textContent.includes("⏳")) {
     btn.disabled = false;
-    btn.textContent = "Solicitar retiro automático";
+    btn.textContent = "Solicitar retiro";
   }
 }
 };
@@ -6096,13 +6103,13 @@ const amount = parseNum(document.getElementById("trf-amount").value);
 if (!recipient_id || isNaN(Number(recipient_id))) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un ID de Telegram válido.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Enviar transferencia automática"; 
+  btn.textContent = "Enviar transferencia"; 
   return;
 }
 if (isNaN(amount) || amount <= 0) {
   setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Ingresa un monto válido.', "#fca5a5", 5000);
   btn.disabled = false; 
-  btn.textContent = "Enviar transferencia automática"; 
+  btn.textContent = "Enviar transferencia"; 
   return;
 }
 
@@ -6115,9 +6122,10 @@ if (isNaN(amount) || amount <= 0) {
     });
     const data = await res.json();
     if (!data.ok) {
-      setWalletFeedback(data.error || "No se pudo completar la transferencia.", "#fca5a5", 5000);
-      return;
+    setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> ' + (data.error || "No se pudo completar la transferencia."), "#fca5a5", 5000);
+    return;
     }
+    
     document.getElementById("balance-view").textContent = "Saldo: " + fmtNum(data.balance) + " USDT";
     const quien = data.recipient_name ? data.recipient_name : "ID " + data.recipient_id;
     setWalletFeedback('<span style="color:#4ade80;font-weight:900;">✔</span> Has transferido ' + fmtNum(data.amount) + " USDT a " + quien + " (Comisión 1%: -" + fmtNum(data.fee_amount || 0) + " USDT)", "#86efac", 5000);
@@ -6126,10 +6134,10 @@ if (isNaN(amount) || amount <= 0) {
     await refreshState(false, false);
     loadWalletHistory();
   } catch (e) {
-    setWalletFeedback("Error de conexión.", "#fca5a5", 5000);
+  setWalletFeedback('<span style="color:#ef4444;font-weight:900;">✖</span> Error de conexión.', "#fca5a5", 5000);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Enviar transferencia automática";
+    btn.textContent = "Enviar transferencia";
   }
 };
 
